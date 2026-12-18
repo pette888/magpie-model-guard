@@ -1,0 +1,9 @@
+node_modules/
+*.sqlite*
+*.tgz
+*.zip
+.env*
+*.log
+plugin-data/
+playwright-report/
+test-results/

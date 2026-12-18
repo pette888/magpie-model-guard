@@ -1,0 +1,319 @@
+:root {
+  color-scheme: light;
+  --bg: #f5f7f9;
+  --surface: #fff;
+  --soft: #f7f9fb;
+  --ink: #182433;
+  --muted: #617082;
+  --stroke: #e1e6eb;
+  --edge: #d4dce3;
+  --accent: #047967;
+  --primary: #047967;
+  --good: #068064;
+  --amber: #a56500;
+  --bad: #c73b48;
+  --blue: #3868c5;
+  --purple: #8050b4;
+  --shadow: 0 1px 3px #142e4606, 0 2px 6px #142e4603;
+  --radius: 13px;
+  font: 14px/1.5 Inter, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #10151c;
+  --surface: #181f29;
+  --soft: #1f2834;
+  --ink: #eef3fb;
+  --muted: #a3b1c1;
+  --stroke: #2b3644;
+  --edge: #3a4757;
+  --accent: #56ddbc;
+  --primary: #087661;
+  --good: #59d9b4;
+  --amber: #f3bd64;
+  --bad: #ff818b;
+  --blue: #8ab4ff;
+  --purple: #c39aff;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; background: var(--bg); color: var(--ink); padding-bottom: 92px }
+body:has(dialog[open]) { overflow: hidden }
+button, input, select { font: inherit; font-size: 13px; color: inherit; accent-color: var(--accent) }
+button, select, input:not([type=checkbox]) {
+  border-radius: 8px;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  min-height: 35px;
+  padding: 6px 11px;
+  max-width: 100%;
+}
+button, select, input[type=checkbox] { cursor: pointer }
+input[type=checkbox] { width: 15px; height: 15px; margin: 0; vertical-align: middle }
+input::placeholder { color: var(--muted) }
+button, .actions, .line, .bar, .brand, nav, .filters, .dates, .exports, #changes, .identity, .field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.line, .field { justify-content: space-between }
+button {
+  display: inline-flex;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: background .15s, color .15s, border-color .15s;
+}
+button:hover:not(:disabled), select:hover { border-color: var(--muted); background: var(--soft) }
+button:disabled, input:disabled { cursor: default; opacity: .53 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+button.primary { background: var(--primary); color: white; border-color: var(--primary); padding-inline: 15px }
+button.primary:hover:not(:disabled) { background: #056452; border-color: #056452 }
+button.square { width: 34px; height: 34px; min-height: 0; padding: 0 }
+button.compact { font-size: 12px; min-height: 30px; padding: 4px 9px }
+button.ghost, button.link, nav button { border-color: transparent; background: transparent; color: var(--muted) }
+button.ghost:hover:not(:disabled), button.link:hover:not(:disabled), nav button:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: transparent;
+}
+button.link { color: var(--accent); min-height: 22px; padding: 0; justify-content: flex-start; font-size: inherit }
+button.link:hover:not(:disabled) { background: none; text-decoration: underline }
+button.reverse { flex-direction: row-reverse }
+.icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; flex: none }
+.link .icon, .compact .icon { width: 14px; height: 14px }
+[data-action=check] .icon, [data-action=batch] .icon { fill: currentColor }
+.reading [data-action=refresh] .icon { animation: rotate 1.2s linear infinite }
+@keyframes rotate { to { transform: rotate(360deg) } }
+.wrap { width: min(1296px, 94%); margin-inline: auto }
+header { background: var(--surface); border-bottom: 1px solid var(--stroke) }
+.bar { height: 64px; gap: clamp(16px, 4vw, 64px) }
+.brand { gap: 7px; font-size: 19px; font-weight: 720; letter-spacing: -.5px; white-space: nowrap }
+.mark { color: var(--accent); width: 29px; height: 34px }
+#product { font-size: 15px; letter-spacing: 0; font-weight: 600 }
+nav { height: 100%; gap: 18px }
+nav button { height: 100%; border-radius: 0; font-size: 14px; padding-inline: 5px }
+nav button[aria-pressed=true] { color: var(--accent); box-shadow: inset 0 -3px var(--accent) }
+nav b { color: var(--bad); padding: 0 6px; background: color-mix(in srgb,var(--bad) 10%,transparent); border-radius: 8px; font-size: 11px }
+#tools { margin-left: auto; gap: 2px }
+#tools button:first-child { font-size: 12px }
+#warning:not(:empty), .error-text { color: var(--bad); background: color-mix(in srgb,var(--bad) 8%,var(--surface)); border-radius: 9px; padding: 12px; margin: 12px 0; overflow-wrap: anywhere }
+#heading { margin: 27px 0 20px; flex-wrap: wrap }
+#heading .actions { flex-wrap: wrap }
+h1, h2, h3, p { margin: 0 }
+h1 { font-size: 24px; line-height: 1.5; letter-spacing: -.6px; margin-right: 5px }
+h2 { font-size: 18px }
+h3 { font-size: 14px }
+small, #pager, #sync, .exports, p { color: var(--muted); font-size: 12px }
+small { display: block; margin-top: 4px; font-weight: 400 }
+.ok { --color: var(--good) }
+.alert { --color: var(--bad) }
+.error { --color: var(--purple) }
+.suspect { --color: var(--amber) }
+.idle, .uncertain { --color: var(--muted) }
+.running { --color: var(--blue) }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 22px;
+  color: var(--color);
+  background: color-mix(in srgb,var(--color) 9%,transparent);
+  padding: 1px 9px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.badge::before { content: ""; width: 6px; height: 6px; background: currentColor; border-radius: 50% }
+.panel, #metrics, dialog {
+  background: var(--surface);
+  border-radius: var(--radius);
+  border: 1px solid var(--stroke);
+  box-shadow: var(--shadow);
+}
+#metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 18px 0; margin-bottom: 19px }
+.metric { padding: 0 clamp(16px,2vw,32px); position: relative }
+.metric + .metric { border-left: 1px solid var(--stroke) }
+.metric > div:first-child { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted) }
+.metric .icon { color: var(--accent) }
+.metric:nth-child(2) .icon { color: var(--blue) }
+.metric:nth-child(3) > div .icon { color: var(--amber) }
+.metric:last-child .icon { color: var(--purple) }
+.metric strong { font-size: 27px; font-weight: 650; letter-spacing: -.7px; display: inline-block; margin: 4px 7px 4px 0 }
+.metric small { display: inline; font-size: 14px }
+.metric button { display: flex; font-size: 12px; margin: -5px 0 -6px; gap: 1px }
+progress, .segments { display: flex; width: 100%; height: 5px; background: var(--stroke); border: 0; border-radius: 5px; overflow: hidden; appearance: none }
+progress::-webkit-progress-bar { background: var(--stroke) }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 4px }
+progress::-moz-progress-bar { background: var(--accent) }
+.metric:last-child progress::-webkit-progress-value { background: var(--purple) }
+.segments { gap: 2px }
+.segments i, .trend button { background: var(--color) }
+.panel { overflow: hidden }
+.filters { gap: 10px; padding: 16px 19px; flex-wrap: wrap }
+.filters select { max-width: min(220px,100%) }
+.search { position: relative; min-width: 175px; flex: 1; max-width: 350px }
+.search .icon { position: absolute; left: 11px; top: 9px; color: var(--muted) }
+.search input[type=search] { width: 100%; padding-left: 36px }
+.filters button { margin-left: auto }
+.dates { gap: 5px; color: var(--muted) }
+.dates input[type=date] { min-width: 0; font-size: 12px; padding-inline: 5px; color: var(--ink) }
+.exports { justify-content: flex-end; flex-wrap: wrap; padding: 0 18px 12px }
+.exports button:first-child { margin-right: auto; white-space: normal }
+.scroll { overflow: auto }
+table { font-size: 13px; width: 100%; border-collapse: collapse; text-align: left }
+th, td { border-block: 1px solid var(--stroke); padding: 13px 12px; vertical-align: middle; overflow-wrap: anywhere }
+th { background: var(--soft); color: var(--muted); font-weight: 500; padding-block: 10px; white-space: nowrap; font-size: 12px }
+:is(th,td):first-child { padding-left: 20px }
+:is(th,td):last-child { padding-right: 20px; text-align: right }
+td:last-child .actions { justify-content: flex-end; gap: 4px }
+td strong { font-weight: 600 }
+td:has(.identity) { min-width: 190px; max-width: 310px }
+td:has(.alias) { min-width: 120px; max-width: 200px }
+td:has(.link[data-action=detail]) { white-space: nowrap }
+tbody tr:hover { background: var(--soft) }
+.identity { gap: 10px }
+.avatar {
+  display: grid; place-items: center;
+  width: 33px; height: 33px; flex: none; border-radius: 10px;
+  font: 650 15px/1 Inter, "Segoe UI", sans-serif;
+  color: var(--tone, var(--muted));
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.tone1 { --tone: var(--good) }
+.tone2 { --tone: var(--amber) }
+.tone3 { --tone: var(--blue) }
+.tone4 { --tone: #6186e6 }
+.tone5 { --tone: var(--purple) }
+.identity small { margin-top: 2px }
+button.alias { color: var(--ink); text-align: left; white-space: normal; overflow-wrap: anywhere; font-weight: 450 }
+.alias .icon { color: var(--muted) }
+button.missing { color: var(--amber) }
+.trend { display: flex; align-items: center; gap: 2px }
+.trend i, .trend button { width: 6px; height: 18px; min-height: 0; border-radius: 2px; border: none; padding: 0 }
+.trend i { background: var(--stroke) }
+.trend button:hover:not(:disabled) { transform: scaleY(1.25); background: var(--color) }
+#pager { padding: 10px 18px }
+#pager button { width: 27px; height: 27px; border-radius: 6px }
+#sync { text-align: center; margin-top: 17px; white-space: pre-wrap }
+.empty { min-height: 205px; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--muted); border-block: 1px solid var(--stroke) }
+.empty .icon { width: 30px; height: 30px }
+#changes, #notice {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  background: var(--surface); border: 1px solid var(--edge); border-radius: 12px;
+  box-shadow: 0 10px 35px #06162424; padding: 12px 16px;
+  font-size: 13px; width: max-content; max-width: 95vw;
+}
+#changes strong { margin-right: 16px }
+#notice { background: var(--ink); color: var(--surface); overflow-wrap: anywhere; pointer-events: none }
+#notice.failure { background: #aa2c38; color: white }
+#changes:not([hidden]) + #notice { bottom: 96px }
+dialog { padding: 22px; width: min(450px,94vw); max-height: 90vh; color: var(--ink); overflow-wrap: anywhere }
+dialog.wide { width: min(620px,94vw) }
+dialog::backdrop { background: #06152659; backdrop-filter: blur(3px) }
+dialog > .line:first-child { margin-bottom: 16px }
+dialog p { margin: 12px 0; font-size: 13px; white-space: pre-wrap }
+.field { padding: 15px 0; border-top: 1px solid var(--stroke); font-weight: 550 }
+.field input[type=number] { width: 100px; text-align: right }
+input[role=switch] { appearance: none; background: var(--edge); width: 37px; height: 22px; border-radius: 20px; padding: 3px; flex: none }
+input[role=switch]::before { content: ""; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; transition: transform .15s }
+input[role=switch]:checked { background: var(--primary) }
+input[role=switch]:checked::before { transform: translateX(15px) }
+#alias select, #find { width: 100%; margin-top: 8px }
+#alias select { padding: 4px }
+#alias option { padding: 6px; border-radius: 5px }
+.end { justify-content: flex-end; margin-top: 20px }
+.round { margin-block: 14px; padding: 16px; background: var(--soft); border-radius: 10px }
+.score { display: grid; align-items: center; grid-template-columns: 1fr 30% 62px; gap: 10px; font-size: 13px; margin-top: 9px }
+.score strong { text-align: right }
+@media(max-width: 840px) {
+  .bar { height: auto; flex-wrap: wrap; padding-top: 12px; gap: 6px }
+  nav { order: 3; width: 100%; height: 43px }
+  #heading { margin: 18px 0 14px }
+  .filters { padding: 12px; gap: 7px }
+  .metric { padding-inline: 12px }
+  .metric > div:first-child { font-size: 12px }
+  .metric strong { font-size: 23px }
+  .filters select { max-width: 45% }
+}
+@media(max-width: 625px) {
+  #metrics { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 22px; padding-block: 14px }
+  .metric:nth-child(3) { border: 0 }
+  .brand { font-size: 16px }
+  #product { font-size: 13px }
+  .mark { width: 24px }
+  nav { justify-content: space-between; gap: 3px }
+  nav button { font-size: 13px }
+  #tools button { padding: 0 4px; width: 29px }
+  h1 { font-size: 21px }
+  #heading > .actions:nth-child(2):not(:empty) { width: 100%; margin-top: 4px }
+  #heading button { flex: 1; padding-inline: 5px }
+  .search { flex-basis: 100%; max-width: none }
+  .filters select { flex: auto; max-width: 100%; width: 44%; padding-inline: 5px }
+  .dates { width: 100% }
+  .dates input[type=date] { flex: 1 }
+  #changes { padding: 10px; gap: 6px }
+  #changes strong { margin-right: 2px }
+  #changes button { padding-inline: 7px }
+  #sync { font-size: 11px }
+  th, td { padding-inline: 8px }
+  :is(th,td):first-child { padding-left: 12px }
+  dialog { padding: 15px }
+  table, tbody { display: block }
+  thead, thead tr { display: block }
+  th { display: none }
+  th[data-label] { display: flex; align-items: center; gap: 9px }
+  th[data-label]::after { content: attr(data-label) }
+  tbody tr {
+    display: grid;
+    grid-template-columns: 22px minmax(0,1fr) minmax(0,1fr);
+    gap: 9px 6px;
+    align-items: center;
+    border-bottom: 1px solid var(--stroke);
+    padding: 13px;
+  }
+  tbody tr td, tbody tr td:first-child, tbody tr td:last-child {
+    display: block;
+    grid-column: 2 / 4;
+    padding: 0;
+    min-width: 0;
+    max-width: none;
+    border: 0;
+    white-space: normal;
+  }
+  tbody td[data-label]::before { content: attr(data-label); font-size: 11px; color: var(--muted); display: block }
+  tbody tr td:has(.identity) { grid-row: 1 }
+  tbody tr td:first-child:has(input) { grid-column: 1; grid-row: 1 }
+  tbody tr td:has(.badge) { grid-row: 2; grid-column: 2 }
+  tbody tr td:last-child { grid-row: 2; grid-column: 3 }
+  .monitor td:nth-child(3), .history td:nth-child(4) { grid-column: 2 }
+  .monitor td:nth-child(5), .history td:nth-child(6) { grid-column: 3 }
+  .monitor td:has(.trend) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+  .monitor td:has(.trend) small { margin-top: 0 }
+  .incidents tbody tr { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .incidents tbody tr td:nth-child(n) { grid-column: auto; grid-row: auto }
+  .incidents tbody tr td:first-child { grid-column: 1 / 3 }
+  .incidents tbody td:has(.badge) { justify-self: end }
+}
+@media(prefers-reduced-motion: reduce) {
+  *, *::before { transition: none !important; animation: none !important }
+}
+#picker { margin-bottom: 16px; font-size: 13px }
+#picker .line, .stats { padding: 12px 18px; flex-wrap: wrap; background: var(--soft) }
+#picker .line span, #forecast { color: var(--accent) }
+#picker > details { border-top: 1px solid var(--stroke) }
+#picker summary, #picker label { display: flex; align-items: center; gap: 10px; padding: 9px 16px; cursor: pointer; overflow-wrap: anywhere }
+#picker summary:hover, #picker label:hover { background: var(--soft) }
+#picker summary::marker { content: "" }
+#picker details[open] > summary .icon { transform: rotate(90deg) }
+#picker details details { margin-left: 25px }
+#picker label { margin-left: 54px; padding-block: 6px }
+#picker input { flex: none }
+#picker small { margin: 0 0 0 auto; white-space: nowrap }
+.stats { display: flex; align-items: center; gap: 10px 24px; color: var(--muted); font-size: 13px }
+.stats .actions { gap: 4px }
+.stats b { color: var(--ink); margin-left: 5px }
+.formula { padding: 8px 18px; margin: 0 }
+.unresolved { color: var(--bad) }
+.unsupported { --color: var(--muted) }

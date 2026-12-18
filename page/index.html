@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="guard" content="__TOKEN__">
+  <meta name="color-scheme" content="light dark">
+  <title>Magpie · Model Guard</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 36 40" fill="none" aria-hidden="true">
+          <path fill="currentColor" d="M18 1 34 7v11q0 13-16 21Q2 31 2 18V7Z"/>
+          <path stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" d="M8 20h5l3-8 4 15 3-9 1 2h4"/>
+        </svg>
+        <span>Magpie</span><span id="product"></span>
+      </div>
+      <nav id="tabs"></nav>
+      <div class="actions" id="tools"></div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="warning" role="alert"></div>
+    <div id="heading" class="line"></div>
+    <section id="metrics"></section>
+    <section id="picker" class="panel" hidden></section>
+    <section class="panel" id="panel" hidden>
+      <div class="filters" id="filters"></div>
+      <div id="results"></div>
+      <div id="pager" class="line"></div>
+    </section>
+    <div id="sync"></div>
+  </main>
+  <div id="changes" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>
