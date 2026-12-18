@@ -1,22 +1,66 @@
 {
-  "name":"magpie-model-guard",
-  "version":"0.1.0",
-  "description":"Automated Dubias website monitoring for Magpie · 喜鹊模型哨兵",
-  "type":"module",
-  "main":"./index.mjs",
-  "license":"MIT",
-  "author":"pette888",
-  "repository":{"type":"git","url":"git+https://github.com/pette888/magpie-model-guard.git"},
-  "homepage":"https://github.com/pette888/magpie-model-guard#readme",
-  "bugs":{"url":"https://github.com/pette888/magpie-model-guard/issues"},
-  "keywords":["magpie-plugin","magpie-page","opencode-plugin","dubias","llm"],
-  "files":["index.mjs","worker.cjs","detector.cjs","boot","page/*.js","page/*.html","page/*.css","LICENSE","THIRD_PARTY.md","README.md"],
-  "dependencies":{"playwright-core":"1.66.1"},
-  "engines":{"bun":">=1.4.4","magpie":">=0.1.6555"},
-  "magpie":{
-    "icon":"https://raw.githubusercontent.com/pette888/magpie-model-guard/main/boot/icon.svg",
-    "page":{"title":"Model Guard","titles":{"zh":"模型哨兵","zh-TW":"模型哨兵"},"file":"boot/index.html","icon":"boot/icon.svg","service":{"port":3486,"option":"port"}},
-    "options":{"port":3486}
+  "name": "magpie-model-guard",
+  "version": "0.1.1",
+  "description": "Automated Dubias website monitoring for Magpie · 喜鹊模型哨兵",
+  "type": "module",
+  "main": "./index.mjs",
+  "license": "MIT",
+  "author": "pette888",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pette888/magpie-model-guard.git"
   },
-  "scripts":{"build":"bun build ./plugin.ts --target=bun --outfile=index.mjs && bun build page/app.ts --target=browser --outfile=page/app.js","test":"bun test"}
+  "homepage": "https://github.com/pette888/magpie-model-guard#readme",
+  "bugs": {
+    "url": "https://github.com/pette888/magpie-model-guard/issues"
+  },
+  "keywords": [
+    "magpie-plugin",
+    "magpie-page",
+    "opencode-plugin",
+    "dubias",
+    "llm"
+  ],
+  "files": [
+    "index.mjs",
+    "worker.cjs",
+    "detector.cjs",
+    "boot",
+    "page/*.js",
+    "page/*.html",
+    "page/*.css",
+    "LICENSE",
+    "THIRD_PARTY.md",
+    "README.md"
+  ],
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  },
+  "engines": {
+    "bun": ">=1.4.4",
+    "magpie": ">=0.1.6555"
+  },
+  "magpie": {
+    "icon": "https://raw.githubusercontent.com/pette888/magpie-model-guard/main/boot/icon.svg",
+    "page": {
+      "title": "Model Guard",
+      "titles": {
+        "zh": "模型哨兵",
+        "zh-TW": "模型哨兵"
+      },
+      "file": "boot/index.html",
+      "icon": "boot/icon.svg",
+      "service": {
+        "port": 3486,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 3486
+    }
+  },
+  "scripts": {
+    "build": "bun build ./plugin.ts --target=bun --outfile=index.mjs && bun build page/app.ts --target=browser --outfile=page/app.js",
+    "test": "bun test"
+  }
 }
