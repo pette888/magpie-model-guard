@@ -10,7 +10,7 @@ async function connect(){
   const page = new URL(proxy || "http://127.0.0.1:"+port+"/",location.href)
   if (!["https:","http:"].includes(page.protocol)) throw new Error("Invalid service URL")
   if (!page.pathname.endsWith("/")) page.pathname += "/"
-  if (proxy) page.searchParams.set("uiOrigin",location.origin)
+  if (proxy) page.searchParams.set("uiOrigin",page.origin)
   page.searchParams.set("theme",theme?.dark?"dark":"light")
   page.searchParams.set("lang",theme?.lang||"zh")
   function open(provider){

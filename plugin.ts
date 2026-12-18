@@ -161,10 +161,11 @@ function serve(port:number){
       const url=new URL(req.url)
       const source=req.headers.get("origin")
       const uiOrigin=url.searchParams.get("uiOrigin")
-      const pageOrigin=source ?? (uiOrigin && /^https?:\/\//.test(uiOrigin) ? uiOrigin : origin)
-      if(req.headers.get("host")!==url.host ||
-        (source && source!==url.origin && source!=="null") ||
-        (uiOrigin && uiOrigin!==pageOrigin)) return new Response(null,{status:403})
+      if(req.headers.get("host")!==url.host || url.origin!==origin ||
+        (source && source!==origin && source!=="null")) return new Response(null,{status:403})
+      if(uiOrigin!==null && (!/^https?:\/\/[a-z0-9.\[\]:-]+$/i.test(uiOrigin) ||
+        !URL.canParse(uiOrigin) || new URL(uiOrigin).origin!==uiOrigin)) return new Response(null,{status:400})
+      const pageOrigin=uiOrigin || origin
       const headers=new Headers({"cache-control":"no-store","referrer-policy":"no-referrer",
         "content-security-policy":"default-src 'self' "+pageOrigin+"; style-src 'self' "+pageOrigin+" 'unsafe-inline'; base-uri 'none'; form-action 'none'",
         "x-content-type-options":"nosniff"})

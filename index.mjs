@@ -91,7 +91,7 @@ import { createHmac, randomBytes } from "crypto";
 import { openSync, closeSync, readSync, statSync, readFileSync } from "fs";
 import { join } from "path";
 async function magpie(...args) {
-  const exe = Bun.which(process.platform === "win32" ? "magpie.com" : "magpie");
+  const exe = process.env.MAGPIE_EXE?.trim() || Bun.which("magpie") || process.platform === "win32" && Bun.which("magpie.com");
   if (!exe)
     throw new Error("Magpie CLI not found / \u8BF7\u5C06 magpie \u52A0\u5165 PATH");
   const proc = Bun.spawn([exe, ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true });
@@ -104,6 +104,15 @@ async function magpie(...args) {
   } finally {
     clearTimeout(timer);
   }
+}
+function gatewayUrl(dir) {
+  const address = process.env.MAGPIE_ADDR?.trim() || JSON.parse(readFileSync(join(dir, "gateway.json"), "utf8")).addr;
+  const match = typeof address === "string" && /^(?:(https?):\/\/)?(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|\[::\]):(\d{1,5})(?:\/v1)?\/?$/i.exec(address.trim());
+  if (!match || Number(match[3]) < 1 || Number(match[3]) > 65535)
+    throw new Error("Invalid local gateway");
+  const host = match[2].toLowerCase();
+  const loopback = host === "[::]" || host === "[::1]" ? "[::1]" : "127.0.0.1";
+  return (match[1] || "http") + "://" + loopback + ":" + Number(match[3]) + "/v1";
 }
 var salt = randomBytes(32);
 var accountIndex = new Map;
@@ -293,11 +302,7 @@ async function probe(dir, target, detect, options = {}, signal) {
   let credentialId;
   let sampling = false;
   try {
-    const gateway = JSON.parse(readFileSync(join(dir, "gateway.json"), "utf8"));
-    const port = Number(gateway.addr.split(":").pop());
-    if (!Number.isInteger(port) || port < 1 || port > 65535)
-      return fail("Invalid gateway port");
-    const url = "http://127.0.0.1:" + port + "/v1";
+    const url = gatewayUrl(dir);
     const args = ["gateway-key", "issue", "--ttl", "10m", "--name", name, "--models", target];
     if (scope)
       args.push("--accounts", scope);
@@ -836,9 +841,11 @@ function serve(port) {
       const url = new URL(req.url);
       const source = req.headers.get("origin");
       const uiOrigin = url.searchParams.get("uiOrigin");
-      const pageOrigin = source ?? (uiOrigin && /^https?:\/\//.test(uiOrigin) ? uiOrigin : origin);
-      if (req.headers.get("host") !== url.host || source && source !== url.origin && source !== "null" || uiOrigin && uiOrigin !== pageOrigin)
+      if (req.headers.get("host") !== url.host || url.origin !== origin || source && source !== origin && source !== "null")
         return new Response(null, { status: 403 });
+      if (uiOrigin !== null && (!/^https?:\/\/[a-z0-9.\[\]:-]+$/i.test(uiOrigin) || !URL.canParse(uiOrigin) || new URL(uiOrigin).origin !== uiOrigin))
+        return new Response(null, { status: 400 });
+      const pageOrigin = uiOrigin || origin;
       const headers = new Headers({
         "cache-control": "no-store",
         "referrer-policy": "no-referrer",

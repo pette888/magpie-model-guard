@@ -2,7 +2,7 @@ import {afterEach, beforeEach, expect, spyOn, test} from "bun:test"
 import {appendFileSync, mkdtempSync, rmSync, writeFileSync} from "node:fs"
 import {tmpdir} from "node:os"
 import {join} from "node:path"
-import {accounts, probe, validateOptions} from "./gateway"
+import {accounts, gatewayUrl, magpie, probe, validateOptions} from "./gateway"
 import type {CheckOptions, Round} from "./types"
 
 const target = "codex/example"
@@ -15,6 +15,9 @@ let issued:Record<string,unknown>
 let restore:()=>void
 
 beforeEach(()=>{
+  const saved = {MAGPIE_ADDR:process.env.MAGPIE_ADDR, MAGPIE_EXE:process.env.MAGPIE_EXE}
+  delete process.env.MAGPIE_ADDR
+  delete process.env.MAGPIE_EXE
   dir = mkdtempSync(join(tmpdir(),"model-guard-test-"))
   writeFileSync(join(dir,"gateway.json"),JSON.stringify({addr:"127.0.0.1:1234"}))
   calls = []
@@ -28,6 +31,10 @@ beforeEach(()=>{
     return {exited:Promise.resolve(0),stdout:new Blob([output]).stream()} as Bun.Subprocess
   })
   restore = ()=>{
+    for(const [key,value] of Object.entries(saved)){
+      if(value===undefined) delete process.env[key]
+      else process.env[key]=value
+    }
     spawn.mockRestore()
     which.mockRestore()
   }
@@ -36,6 +43,35 @@ beforeEach(()=>{
 afterEach(()=>{
   restore()
   rmSync(dir,{recursive:true,force:true})
+})
+
+test("portable host CLI takes precedence over PATH",async()=>{
+  process.env.MAGPIE_EXE="portable dir/magpie.exe"
+  await magpie("models")
+  expect(Bun.which).not.toHaveBeenCalled()
+  expect((Bun.spawn as any).mock.calls[0][0]).toEqual(["portable dir/magpie.exe","models"])
+  delete process.env.MAGPIE_EXE
+  await magpie("models")
+  expect(Bun.which).toHaveBeenCalledWith("magpie")
+})
+
+test("host address overrides the selected config directory and maps bind addresses to loopback",()=>{
+  expect(gatewayUrl(dir)).toBe("http://127.0.0.1:1234/v1")
+  process.env.MAGPIE_ADDR="0.0.0.0:4321"
+  expect(gatewayUrl(dir)).toBe("http://127.0.0.1:4321/v1")
+  process.env.MAGPIE_ADDR="http://[::1]:4321/"
+  expect(gatewayUrl(join(dir,"missing"))).toBe("http://[::1]:4321/v1")
+})
+
+test("invalid addresses fail before issuing a gateway credential",async()=>{
+  for(const addr of ["remote.example:80","127.0.0.1:0","[::1]:65536","http://user@localhost:80","localhost:80/path","localhost:80?token"]){
+    process.env.MAGPIE_ADDR=addr
+    expect(()=>gatewayUrl(dir)).toThrow()
+  }
+  writeFileSync(join(dir,"gateway.json"),JSON.stringify({addr:"remote.example:4321"}))
+  delete process.env.MAGPIE_ADDR
+  expect((await probe(dir,target,async()=>{throw new Error()})).error).toBeTruthy()
+  expect(calls).toHaveLength(0)
 })
 
 function sample():Round {

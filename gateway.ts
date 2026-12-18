@@ -5,7 +5,8 @@ import type {CheckOptions, Round} from "./types"
 import {validId} from "./catalog"
 
 export async function magpie(...args:string[]) {
-  const exe = Bun.which(process.platform==="win32" ? "magpie.com" : "magpie")
+  const exe = process.env.MAGPIE_EXE?.trim() || Bun.which("magpie") ||
+    (process.platform==="win32" && Bun.which("magpie.com"))
   if (!exe) throw new Error("Magpie CLI not found / 请将 magpie 加入 PATH")
   const proc = Bun.spawn([exe,...args], {stdin:"ignore",stdout:"pipe",stderr:"ignore",windowsHide:true})
   const timer = setTimeout(()=>proc.kill(),30000)
@@ -14,6 +15,18 @@ export async function magpie(...args:string[]) {
     if (code) throw new Error("Magpie CLI failed / 喜鹊命令失败")
     return output
   } finally { clearTimeout(timer) }
+}
+
+export function gatewayUrl(dir:string):string {
+  const address = process.env.MAGPIE_ADDR?.trim() ||
+    JSON.parse(readFileSync(join(dir,"gateway.json"),"utf8")).addr
+  // A wildcard describes the bind interface. Never forward a key to that host.
+  const match = typeof address==="string" &&
+    /^(?:(https?):\/\/)?(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|\[::\]):(\d{1,5})(?:\/v1)?\/?$/i.exec(address.trim())
+  if (!match || Number(match[3])<1 || Number(match[3])>65535) throw new Error("Invalid local gateway")
+  const host = match[2].toLowerCase()
+  const loopback = host==="[::]" || host==="[::1]" ? "[::1]" : "127.0.0.1"
+  return (match[1] || "http")+"://"+loopback+":"+Number(match[3])+"/v1"
 }
 
 type AccountList = Record<string,{id:string,label:string}[]>
@@ -203,10 +216,7 @@ export async function probe(dir:string, target:string, detect:Detect,
   let credentialId:string|undefined
   let sampling = false
   try {
-    const gateway = JSON.parse(readFileSync(join(dir,"gateway.json"),"utf8"))
-    const port = Number(gateway.addr.split(":").pop())
-    if (!Number.isInteger(port) || port<1 || port>65535) return fail("Invalid gateway port")
-    const url = "http://127.0.0.1:"+port+"/v1"
+    const url = gatewayUrl(dir)
     const args = ["gateway-key","issue","--ttl","10m","--name",name,"--models",target]
     if (scope) args.push("--accounts",scope)
     const credential = JSON.parse(await magpie(...args,"--json"))

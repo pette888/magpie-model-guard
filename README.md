@@ -4,9 +4,15 @@
 
 ## 安装
 
-需要喜鹊桌面版（验证版本 0.1.6555）、Node.js 22 或更新版本、npm 和 Microsoft Edge。确保 magpie 和 node 都在系统 PATH 中。Windows 已验证，其他系统待测。
+需要喜鹊桌面版（验证版本 0.1.6555）、Node.js 22 或更新版本、npm 和 Microsoft Edge。请将 node 加入 PATH。插件优先使用喜鹊提供的 MAGPIE_EXE 和 MAGPIE_ADDR，缺省时从 PATH 查找 magpie，并读取喜鹊配置目录中的 gateway.json。支持 XDG_CONFIG_HOME，网关请求仅发往本机回环地址。Windows 已验证，其他系统待测。
 
-解压源码包到固定目录，进入含有 package.json 的文件夹。预编译入口与页面已随包附上。
+在终端中从 npm 安装。
+
+```sh
+magpie plugin add npm:magpie-model-guard
+```
+
+也可以解压源码包到固定目录，进入含有 package.json 的文件夹。预编译入口与页面已随包附上。
 
 ```powershell
 npm ci --ignore-scripts
