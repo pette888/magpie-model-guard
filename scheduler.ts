@@ -1,10 +1,18 @@
 import type { Database } from "bun:sqlite"
-import type { RecordRow, Round, Settings, Target } from "./types"
+import type { CheckOptions, Progress, RecordRow, Round, Settings, Target } from "./types"
 
 type Trigger = RecordRow["trigger"]
 type StoredRow = Omit<RecordRow, "rounds"> & { rounds: string }
 type Incident = { target: string, model: string, start: number, end: number | null, count: number }
-type Job = { id: number, target: string, trigger: Trigger, expected: string, threshold: number }
+type Pending = { trigger: Trigger, options: CheckOptions }
+type Job = Pending & {
+  id: number
+  target: string
+  expected: string
+  threshold: number
+  controller: AbortController
+  progress: Progress
+}
 
 const HOUR = 3_600_000
 const REQUESTS_PER_ROUND = 3
@@ -22,7 +30,7 @@ function failure(error: unknown, ms: number): Round {
 }
 
 function verdict(round: Round, job: Job): RecordRow["status"] {
-  if (round.error != null) return "error"
+  if (round.cancelled || round.error != null) return "error"
   const first = round.top[0]
   if (!job.expected || !first?.model || first.confidence == null ||
       !Number.isFinite(first.confidence) || first.confidence < job.threshold) return "uncertain"
@@ -57,13 +65,15 @@ function incidents(rows: RecordRow[]) {
 export class Scheduler {
   private targets = new Map<string, Target>()
   private settings!: Settings
-  private queue = new Map<string, Trigger>()
+  private queue = new Map<string, Pending>()
   private active?: Job
   private perModel = 0
 
   constructor(
     private readonly db: Database,
-    private readonly probe: (id: string) => Promise<Round>,
+    private readonly probe: (
+      id: string, options: CheckOptions, signal: AbortSignal, report: (p: Progress) => void
+    ) => Promise<Round>,
     private readonly version: string,
     private readonly bank: string,
   ) {
@@ -81,6 +91,7 @@ export class Scheduler {
       CREATE TABLE IF NOT EXISTS guard_schedule (
         target TEXT PRIMARY KEY, expected TEXT NOT NULL, enabled_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS guard_cancelled (target TEXT PRIMARY KEY, time INTEGER NOT NULL);
     `)
   }
 
@@ -112,7 +123,7 @@ export class Scheduler {
     // Allow one confirmation round for every scheduled check.
     const checksPerDay = Math.ceil(24 / settings.hours)
     this.perModel = settings.limit || checksPerDay * REQUESTS_PER_ROUND * 2
-    for (const [id, trigger] of this.queue) {
+    for (const [id, { trigger }] of this.queue) {
       if (!this.allowed(id, trigger)) this.queue.delete(id)
     }
   }
@@ -131,13 +142,15 @@ export class Scheduler {
 
   private due(id: string, trigger: Trigger, now: number) {
     if (trigger === "manual") return true
-    const schedule = this.db.query<{ enabled_at: number, last: number | null }, [string]>(`
-      SELECT enabled_at, (
+    const schedule = this.db.query<{ enabled_at: number, last: number | null, cancelled: number | null }, [string]>(`
+      SELECT enabled_at, c.time AS cancelled, (
         SELECT time FROM guard_records r WHERE r.target = s.target AND r.expected = s.expected
         ORDER BY time DESC LIMIT 1
-      ) AS last FROM guard_schedule s WHERE s.target = ?
+      ) AS last FROM guard_schedule s LEFT JOIN guard_cancelled c ON c.target = s.target
+      WHERE s.target = ?
     `).get(id)
     if (!schedule) return false
+    if (schedule.cancelled != null && now - schedule.cancelled < this.settings.hours * HOUR) return false
     const first = schedule.last == null || schedule.last < schedule.enabled_at
     if (first && trigger === "usage") return true
     const anchor = Math.max(schedule.enabled_at, schedule.last ?? 0)
@@ -155,21 +168,44 @@ export class Scheduler {
       for (const id of new Set([...used, ...this.targets.keys()])) {
         if (!this.allowed(id, "timer") || id === this.active?.target || this.queue.has(id)) continue
         const trigger = used.has(id) ? "usage" : "timer"
-        if (this.due(id, trigger, now) && this.hasBudget(id, now)) this.queue.set(id, trigger)
+        if (this.due(id, trigger, now) && this.hasBudget(id, now)) {
+          this.queue.set(id, { trigger, options: {} })
+        }
       }
     }
     this.start()
   }
 
-  check(id: string): void {
+  check(id: string, options: CheckOptions = {}): void {
     if (!this.targets.has(id)) throw new Error("Unknown target")
     if (!this.allowed(id, "manual")) throw new Error("Missing reference model")
     if (this.active?.target === id || this.queue.has(id) || this.db.query(
       "SELECT 1 FROM guard_records WHERE target = ? AND lease > ?"
     ).get(id, Date.now())) throw new Error("Check already running")
     if (!this.hasBudget(id, Date.now())) throw new Error("Daily request limit reached")
-    this.queue.set(id, "manual")
+    this.queue.set(id, { trigger: "manual", options: structuredClone(options) })
     this.start()
+  }
+
+  private deferAutomatic(id: string) {
+    this.db.run(`INSERT INTO guard_cancelled(target, time) VALUES (?, ?)
+      ON CONFLICT(target) DO UPDATE SET time = excluded.time`, id, Date.now())
+  }
+
+  cancel(id: string): boolean {
+    if (this.queue.has(id)) {
+      this.deferAutomatic(id)
+      this.queue.delete(id)
+      return true
+    }
+    const job = this.active
+    if (!job || job.target !== id) return false
+    if (!job.controller.signal.aborted) {
+      this.deferAutomatic(id)
+      job.progress = { stage: "cancelling", samples: job.progress.samples }
+      job.controller.abort()
+    }
+    return true
   }
 
   private charge(id: string, now: number) {
@@ -186,7 +222,7 @@ export class Scheduler {
     const now = Date.now()
     this.db.run("UPDATE guard_records SET lease = NULL WHERE lease <= ?", now)
     if (this.db.query("SELECT 1 FROM guard_records WHERE lease IS NOT NULL").get()) return
-    for (const [target, trigger] of this.queue) {
+    for (const [target, { trigger, options }] of this.queue) {
       this.queue.delete(target)
       if (!this.allowed(target, trigger) || !this.due(target, trigger, now)) continue
       if (!this.charge(target, now)) continue
@@ -196,7 +232,11 @@ export class Scheduler {
         (time, target, expected, trigger, status, rounds, version, bank, lease)
         VALUES (?, ?, ?, ?, 'error', ?, ?, ?, ?)`,
         now, target, expected, trigger, fallback, this.version, this.bank, now + LEASE)
-      return { id: Number(result.lastInsertRowid), target, trigger, expected, threshold: this.settings.threshold }
+      return {
+        id: Number(result.lastInsertRowid), target, trigger, expected, options,
+        threshold: this.settings.threshold, controller: new AbortController(),
+        progress: { stage: "loading", samples: 0 },
+      }
     }
   }
 
@@ -211,20 +251,29 @@ export class Scheduler {
     })
   }
 
-  private async measure(id: string): Promise<Round> {
+  private async measure(job: Job): Promise<Round> {
     const start = Date.now()
+    const { signal } = job.controller
+    job.progress = { stage: "loading", samples: 0 }
+    let accepting = true
     try {
-      return await this.probe(id)
+      return await this.probe(job.target, structuredClone(job.options), signal, ({ stage, samples }) => {
+        if (accepting && !signal.aborted) job.progress = { stage, samples }
+      })
     } catch (error) {
-      return failure(error, Date.now() - start)
+      const result = failure(error, Date.now() - start)
+      if (error instanceof Error && error.name === "AbortError") result.cancelled = true
+      return result
+    } finally {
+      accepting = false
     }
   }
 
   private async run(job: Job) {
-    const first = await this.measure(job.target)
+    const first = await this.measure(job)
     const rounds = [first]
     let status = verdict(first, job)
-    if (status === "suspect" && this.allowed(job.target, job.trigger) &&
+    if (status === "suspect" && !job.controller.signal.aborted && this.allowed(job.target, job.trigger) &&
         this.targets.get(job.target)?.expected === job.expected) {
       const retry = this.db.transaction(() => {
         const now = Date.now()
@@ -233,7 +282,7 @@ export class Scheduler {
         return saved.changes === 1 && this.charge(job.target, now)
       }).immediate()
       if (retry) {
-        const second = await this.measure(job.target)
+        const second = await this.measure(job)
         rounds.push(second)
         if (verdict(second, job) === "suspect" && second.top[0].model === first.top[0].model) {
           status = "alert"
@@ -241,6 +290,12 @@ export class Scheduler {
           status = second.error ? "error" : "uncertain"
         }
       }
+    }
+    const last = rounds[rounds.length - 1]
+    if (job.controller.signal.aborted || last.cancelled) {
+      status = "error"
+      rounds[rounds.length - 1] = { ...last, cancelled: true, error: last.error || "Cancelled" }
+      this.deferAutomatic(job.target)
     }
     this.db.run(`UPDATE guard_records SET status = ?, rounds = ?, version = ?, bank = ?, lease = NULL
       WHERE id = ? AND lease IS NOT NULL`, status, JSON.stringify(rounds),
@@ -256,6 +311,10 @@ export class Scheduler {
     const running = this.db.query<{ target: string }, [number]>(
       "SELECT target FROM guard_records WHERE lease > ?"
     ).all(now).map(row => row.target)
+    const progress: Record<string, Progress> = {}
+    for (const id of this.queue.keys()) progress[id] = { stage: "queued", samples: 0 }
+    for (const id of running) progress[id] = { stage: "loading", samples: 0 }
+    if (this.active) progress[this.active.target] = { ...this.active.progress }
     const daily = this.db.query<{ target: string, used: number }, [number]>(
       "SELECT target, used FROM guard_daily WHERE day = ?"
     ).all(midnight(now))
@@ -267,7 +326,7 @@ export class Scheduler {
     return {
       rows, incidents: incidents(rows),
       used: daily.reduce((sum, row) => sum + row.used, 0), limit: this.perModel * models.size,
-      running: [...new Set([...running, ...this.queue.keys()])],
+      running: [...new Set([...running, ...this.queue.keys()])], progress,
     }
   }
 }

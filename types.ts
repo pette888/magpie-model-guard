@@ -1,3 +1,8 @@
+export type CheckOptions = {
+  account?: string
+  headers?: Record<string, string>
+}
+export type Progress = {stage:string, samples:number}
 export type Target = {
   id: string
   provider: string
@@ -16,6 +21,9 @@ export type Settings = {
   aliases: Record<string,string>
 }
 export type Round = {
+  route?: string
+  account?: string
+  cancelled?: boolean
   version?: string
   bank?: string
   top: {model:string, confidence:number|null}[]

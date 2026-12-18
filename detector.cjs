@@ -104,10 +104,10 @@ async function readRanking(page, models) {
 
 // Only the challenge text crosses from the page to the local gateway.
 // Rebuild both messages so headers, error bodies and credentials stay in Node.
-async function forward(prompt, { address, key, target, signal }, round) {
+async function forward(prompt, { address, key, target, signal, headers }, round) {
   const response = await fetch(address, {
     method: "POST", signal, redirect: "error",
-    headers: { "content-type": "application/json", authorization: "Bearer " + key },
+    headers: { ...headers, "content-type": "application/json", authorization: "Bearer " + key },
     body: JSON.stringify({
       model: target, instructions: "", store: false, stream: true,
       input: [{ type: "message", role: "user", content: [{type:"input_text",text:prompt}] }],
@@ -163,6 +163,7 @@ async function connect(page, gateway, round) {
       }
       round.requests++
       const json = await forward(message.content, gateway, round)
+      gateway.report({ stage: round.requests === 3 ? "scoring" : "sampling", samples: round.requests })
       await route.fulfill({ headers: cors, json })
     } catch {
       round.error ??= "Dubias sampling failed"
@@ -173,7 +174,7 @@ async function connect(page, gateway, round) {
   })
 }
 
-async function detect({ url, key, target, signal }) {
+async function detect({ url, key, target, signal, headers, report = () => {} }) {
   const start = Date.now()
   const round = { top: [], served: [], tokens: null, cost: null, requests: 0, ms: 0 }
   const controller = new AbortController()
@@ -195,13 +196,14 @@ async function detect({ url, key, target, signal }) {
     const page = await browser.newPage({ locale: "en-US", serviceWorkers: "block" })
     page.setDefaultTimeout(20000)
     const download = watchDownloads(page)
-    const gateway = { address, key, target, signal: stop, ready: false }
+    const gateway = { address, key, target, signal: stop, ready: false, headers, report }
     await connect(page, gateway, round)
     await configure(page)
     failure = "Dubias detector download failed or timed out"
     await waitForDetector(page, download, round)
     stop.throwIfAborted()
     gateway.ready = true
+    report({ stage: "sampling", samples: 0 })
     failure = "Dubias sampling unavailable"
     await page.getByRole("button", { name: "Start sampling", exact: true }).click()
     failure = "Dubias ranking unavailable"
@@ -209,7 +211,8 @@ async function detect({ url, key, target, signal }) {
     if (round.requests !== 3 || round.error) throw new Error("Incomplete sampling")
     round.top = top
   } catch {
-    round.error = signal.aborted ? "Detection cancelled" : round.error ?? failure
+    if (signal.aborted && signal.reason?.name !== "TimeoutError") round.cancelled = true
+    round.error = signal.aborted ? (round.cancelled ? "Detection cancelled" : "Detection timeout") : round.error ?? failure
   } finally {
     stop.removeEventListener("abort", close)
     controller.abort()

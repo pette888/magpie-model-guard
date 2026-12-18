@@ -1,6 +1,6 @@
 {
   "name": "magpie-model-guard",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Automated Dubias website monitoring for Magpie · 喜鹊模型哨兵",
   "type": "module",
   "main": "./index.mjs",
@@ -55,12 +55,18 @@
         "option": "port"
       }
     },
+    "actions": [{
+      "id": "model-guard-check",
+      "menu": "provider",
+      "title": "Check with Model Guard",
+      "titles": {"zh": "模型哨兵检测", "zh-TW": "模型哨兵檢測"}
+    }],
     "options": {
       "port": 3486
     }
   },
   "scripts": {
-    "build": "bun build ./plugin.ts --target=bun --outfile=index.mjs && bun build page/app.ts --target=browser --outfile=page/app.js",
+    "build": "bun build ./plugin.ts --target=bun --outfile=index.mjs && bun build page/app.ts --target=browser --format=iife --outfile=page/app.js",
     "test": "bun test"
   }
 }

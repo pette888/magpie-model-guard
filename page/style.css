@@ -317,3 +317,86 @@ input[role=switch]:checked::before { transform: translateX(15px) }
 .formula { padding: 8px 18px; margin: 0 }
 .unresolved { color: var(--bad) }
 .unsupported { --color: var(--muted) }
+
+#workbench {
+  display: grid;
+  grid-template-columns: clamp(270px, 26vw, 340px) minmax(0,1fr);
+  gap: 16px;
+  align-items: start;
+}
+#workbench h2 { font-size: 15px }
+#workbench .line, #workbench .actions { flex-wrap: wrap }
+#manualFilters, #accounts, #headerEditor { display: grid; padding: 16px; gap: 10px }
+#manualFilters .search, #manualFilters select { min-width: 0; width: 100%; max-width: 100% }
+#catalog label {
+  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--stroke);
+  gap: 10px;
+  cursor: pointer;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#catalog .scroll { max-height: max(280px, calc(100vh - 425px)); overflow: auto }
+#catalog input { flex: none }
+#catalog .badge { margin-left: auto; padding-inline: 6px; font-size: 11px }
+#catalog .bulk, #catalog label:hover { background: var(--soft) }
+#catalog label:has(input:checked) { background: color-mix(in srgb,var(--accent) 6%,transparent) }
+#catalog p { padding: 16px }
+#accounts label { display: flex; align-items: center; justify-content: space-between; gap: 10px; overflow-wrap: anywhere }
+#accounts label select { width: min(60%,360px) }
+#accounts p { margin: 0 }
+#headerEditor, #runControls { border-top: 1px solid var(--stroke) }
+#headerEditor label { font-weight: 600 }
+#headerEditor details { font-size: 12px; color: var(--muted) }
+#headerEditor summary { cursor: pointer }
+#requestHeaders, #jsonOutput {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  background: var(--soft);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: 10px 12px;
+  resize: vertical;
+  font: 13px/1.55 Consolas, monospace;
+}
+#runControls { padding: 13px 16px; background: var(--soft); font-size: 13px }
+.bench-main, #headerEditor, #accounts { min-width: 0 }
+#comparison { margin-top: 17px }
+#comparison h2 { margin: 0 0 10px }
+.cards {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(min(100%,300px),1fr);
+  gap: 12px;
+  align-items: start;
+  overflow: auto;
+  padding-bottom: 8px;
+  scroll-snap-type: x proximity;
+}
+.cards article { padding: 14px; overflow-wrap: anywhere; scroll-snap-align: start }
+.cards article > .line { margin-bottom: 10px }
+.cards article > .line:first-child { flex-wrap: nowrap !important }
+.cards .identity { font-size: 13px; min-width: 0 }
+.cards .round { padding: 12px }
+.cards .round p { font-size: 12px; margin: 7px 0 }
+.cards .score { grid-template-columns: minmax(0,1fr) 22% 55px; gap: 6px; font-size: 12px }
+.score b { color: var(--muted); font-size: 11px; margin-right: 4px }
+.score:first-of-type b { color: var(--accent) }
+.cards .round .score:first-of-type { font-weight: 600; color: var(--accent) }
+@media (max-width: 960px) {
+  nav { gap: 7px }
+  nav button { font-size: 13px; padding-inline: 3px }
+  .bar { gap: 12px }
+}
+@media (max-width: 760px) {
+  #workbench { grid-template-columns: minmax(0,1fr) }
+  #catalog .scroll { max-height: 235px }
+  #tabs { overflow-x: auto; gap: 4px }
+  #tabs button { padding-inline: 2px; font-size: 12px }
+  #runControls .actions { gap: 5px }
+  .cards { grid-auto-columns: minmax(min(92%,300px),1fr) }
+}

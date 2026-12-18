@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite"
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import { Scheduler } from "./scheduler"
-import type { Round, Settings, Target } from "./types"
+import type { CheckOptions, Progress, Round, Settings, Target } from "./types"
 
 const a = "provider/a"
 const b = "provider/b"
@@ -37,7 +37,7 @@ function configure(scheduler: Scheduler, options: Partial<Settings> = {}) {
   scheduler.sync(targets, settings)
 }
 
-function create(probe: (id: string) => Promise<Round>, options?: Partial<Settings>, storage = db) {
+function create(probe: ConstructorParameters<typeof Scheduler>[1], options?: Partial<Settings>, storage = db) {
   const scheduler = new Scheduler(storage, probe, "v1", "bank1")
   configure(scheduler, options)
   return scheduler
@@ -48,8 +48,126 @@ async function finished(scheduler: Scheduler) {
   await new Promise<void>(resolve => setImmediate(resolve))
   const state = scheduler.state()
   expect(state.running).toEqual([])
+  expect(state.progress).toEqual({})
   return state
 }
+
+test("manual options are isolated across the queue and preserved for the retest", async () => {
+  const gate = Promise.withResolvers<Round>()
+  const calls: CheckOptions[] = []
+  const scheduler = create(async (id, options) => {
+    calls.push(structuredClone(options))
+    if (id === a) return gate.promise
+    const account = options.account
+    if (options.headers) options.headers["X-Run"] = "changed"
+    return { ...round("other"), route: "direct", account }
+  })
+  const options = { account: "test", headers: { "X-Run": "private-value" } }
+  const original = structuredClone(options)
+  scheduler.tick([a])
+  scheduler.check(b, options)
+  options.headers["X-Run"] = "later"
+  expect(scheduler.state().progress).toEqual({
+    [a]: { stage: "loading", samples: 0 }, [b]: { stage: "queued", samples: 0 },
+  })
+  gate.resolve(round())
+  const state = await finished(scheduler)
+  expect(calls).toEqual([{}, original, original])
+  expect(state.rows[0].rounds[1]).toMatchObject({ route: "direct", account: "test" })
+  expect(JSON.stringify(state)).not.toContain("private-value")
+})
+
+test("cancelling a queued check spends nothing and defers automatic work across restart", async () => {
+  const gate = Promise.withResolvers<Round>()
+  const options = { selected: [a, b] }
+  const scheduler = create(() => gate.promise, options)
+  setSystemTime(start + 3 * hour)
+  scheduler.tick()
+  expect(scheduler.state().progress[b].stage).toBe("queued")
+  scheduler.cancel(b)
+  scheduler.tick([b])
+  expect(scheduler.state().running).toEqual([a])
+  expect(scheduler.state().progress[b]).toBeUndefined()
+  gate.resolve(round())
+  const state = await finished(scheduler)
+  expect(state.used).toBe(3)
+  expect(state.rows.map(row => row.target)).toEqual([a])
+  const next = create(async () => round(), { selected: [b] })
+  next.tick([b])
+  expect(next.state().running).toEqual([])
+  setSystemTime(start + 6 * hour)
+  next.tick()
+  expect((await finished(next)).rows[0].target).toBe(b)
+})
+
+test("abort wins over late progress and mismatches and the next job starts after cleanup", async () => {
+  const gate = Promise.withResolvers<Round>()
+  const calls: string[] = []
+  let signal!: AbortSignal
+  let report!: (p: Progress) => void
+  const scheduler = create(async (id, _options, current, update) => {
+    calls.push(id)
+    if (id === b) return round()
+    signal = current
+    report = update
+    return gate.promise
+  })
+  scheduler.check(a)
+  scheduler.check(b)
+  report({ stage: "sampling", samples: 2 })
+  expect(scheduler.state().progress[a]).toEqual({ stage: "sampling", samples: 2 })
+  report({ stage: "scoring", samples: 3 })
+  expect(scheduler.state().progress[a].stage).toBe("scoring")
+  scheduler.cancel(a)
+  expect(signal.aborted).toBe(true)
+  report({ stage: "sampling", samples: 0 })
+  expect(scheduler.state().progress[a]).toEqual({ stage: "cancelling", samples: 3 })
+  expect(calls).toEqual([a])
+  gate.resolve(round("other"))
+  const state = await finished(scheduler)
+  expect(calls).toEqual([a, b])
+  expect(state.rows[1].rounds).toHaveLength(1)
+  expect(state.rows[1].rounds[0].cancelled).toBe(true)
+  expect(state.rows[1].status).toBe("error")
+  expect(state.incidents).toEqual([])
+  scheduler.tick([a])
+  expect(scheduler.state().running).toEqual([])
+})
+
+test("a cancelled retest cannot confirm an incident, and manual retry gets a fresh signal", async () => {
+  const retest = Promise.withResolvers<void>()
+  const signals: AbortSignal[] = []
+  const scheduler = create(async (_id, _options, signal) => {
+    signals.push(signal)
+    if (signals.length === 1) return round("other")
+    if (signals.length === 2) {
+      retest.resolve()
+      return new Promise<Round>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+    }
+    return round()
+  })
+  scheduler.check(a)
+  await retest.promise
+  scheduler.cancel(a)
+  const state = await finished(scheduler)
+  expect(state.rows[0].rounds[1].cancelled).toBe(true)
+  expect(state.incidents).toEqual([])
+  expect(signals[0]).toBe(signals[1])
+  scheduler.check(a)
+  expect((await finished(scheduler)).rows[0].status).toBe("ok")
+  expect(signals[2].aborted).toBe(false)
+})
+
+test("a probe returning cancelled without throwing cannot trigger a second round", async () => {
+  const scheduler = create(async () => ({ ...round("other"), cancelled: true }))
+  scheduler.check(a)
+  const state = await finished(scheduler)
+  expect(state.rows[0].rounds).toHaveLength(1)
+  expect(state.rows[0].status).toBe("error")
+  expect(state.used).toBe(3)
+})
 
 test("the first timer waits three hours across sync and restart, usage brings only its target forward", async () => {
   const options = { selected: [a, b] }

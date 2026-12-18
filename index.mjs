@@ -1,11 +1,11 @@
 // @bun
-// outputs/magpie-model-guard/plugin.ts
+// plugin.ts
 import { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join as join2 } from "path";
 
-// outputs/magpie-model-guard/catalog.ts
+// catalog.ts
 var brands = [
   [/gpt|^o[134]\b|codex/i, "OpenAI"],
   [/claude/i, "Anthropic"],
@@ -86,7 +86,8 @@ function validate(value, targets, bank, previous) {
   };
 }
 
-// outputs/magpie-model-guard/gateway.ts
+// gateway.ts
+import { createHmac, randomBytes } from "crypto";
 import { openSync, closeSync, readSync, statSync, readFileSync } from "fs";
 import { join } from "path";
 async function magpie(...args) {
@@ -103,6 +104,83 @@ async function magpie(...args) {
   } finally {
     clearTimeout(timer);
   }
+}
+var salt = randomBytes(32);
+var accountIndex = new Map;
+function accountId(provider, user) {
+  return createHmac("sha256", salt).update(provider + "/" + user).digest("hex").slice(0, 32);
+}
+function accountLabel(id) {
+  return "\u8D26\u53F7 #" + id.slice(0, 8);
+}
+async function accounts() {
+  const result = Object.create(null);
+  const next = new Map;
+  let rows;
+  try {
+    rows = JSON.parse(await magpie("accounts", "--json"));
+  } catch {
+    rows = [];
+  }
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const provider = row?.agent;
+      const user = row?.user;
+      if (row?.on === false || typeof provider !== "string" || !validId(provider + "/model") || provider.includes("/") || typeof user !== "string" || !/^[\p{L}\p{N}_.+%-][\p{L}\p{N}_.+%@-]{0,253}$/u.test(user))
+        continue;
+      const id = accountId(provider, user);
+      if (next.has(id))
+        continue;
+      next.set(id, { provider, user });
+      const list = result[provider] ??= [];
+      list.push({ id, label: accountLabel(id) });
+    }
+  }
+  accountIndex = next;
+  return result;
+}
+var allowedHeaders = new Set([
+  "user-agent",
+  "accept-language",
+  "x-client-name",
+  "x-client-version",
+  "x-app-name",
+  "originator",
+  "anthropic-beta",
+  "x-stainless-lang",
+  "x-stainless-os"
+]);
+function isRecord(value) {
+  if (!value || typeof value !== "object")
+    return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype;
+}
+function validateOptions(target, options) {
+  if (typeof target !== "string" || !validId(target) || !isRecord(options) || Object.keys(options).some((key) => key !== "account" && key !== "headers")) {
+    throw new Error("Invalid check options / \u68C0\u6D4B\u53C2\u6570\u65E0\u6548");
+  }
+  const clean = {};
+  if (options.account !== undefined && options.account !== "") {
+    if (typeof options.account !== "string" || accountIndex.get(options.account)?.provider !== target.split("/")[0]) {
+      throw new Error("Invalid account / \u8D26\u53F7\u65E0\u6548\uFF0C\u8BF7\u5237\u65B0\u8D26\u53F7\u5217\u8868");
+    }
+    clean.account = options.account;
+  }
+  if (options.headers !== undefined) {
+    if (!isRecord(options.headers))
+      throw new Error("Invalid headers / \u8BF7\u6C42\u5934\u683C\u5F0F\u65E0\u6548");
+    const headers = {};
+    for (const [name, value] of Object.entries(options.headers)) {
+      const key = name.toLowerCase();
+      if (!allowedHeaders.has(key) || Object.hasOwn(headers, key) || typeof value !== "string" || !/^[\x20-\x7e]{1,256}$/.test(value) || !value.trim()) {
+        throw new Error("Invalid header / \u8BF7\u6C42\u5934\u4E0D\u5728\u767D\u540D\u5355\u5185\u6216\u503C\u65E0\u6548");
+      }
+      headers[key] = value.trim();
+    }
+    clean.headers = headers;
+  }
+  return clean;
 }
 
 class UsageTail {
@@ -154,56 +232,115 @@ class UsageTail {
     return [...new Set(this.read().filter((row) => row.status >= 200 && row.status < 300 && !row.callerKeyName?.startsWith("model-guard-")).map((row) => row.provider + "/" + row.model))];
   }
 }
-async function probe(dir, target, detect) {
+function verifyUsage(round, records, target, key, account) {
+  const served = records.flatMap((row) => row.served ? [row.served] : []);
+  const privateValues = [key, ...records.flatMap((row) => [row.providerAccount, row.providerKeyId])];
+  if (account)
+    privateValues.push(account.user);
+  round.served = [...new Set(served.length ? served : round.served)].filter((model) => typeof model === "string" && !privateValues.some((value) => value && model.includes(value)));
+  if (records.length && records.every((row) => row.in != null || row.out != null))
+    round.tokens = records.reduce((n, row) => n + (row.in ?? 0) + (row.out ?? 0), 0);
+  if (records.length && records.every((row) => typeof (row.cost_usd ?? row.cost) === "number"))
+    round.cost = records.reduce((n, row) => n + (row.cost_usd ?? row.cost ?? 0), 0);
+  delete round.route;
+  delete round.account;
+  const successes = records.filter((row) => row.status >= 200 && row.status < 300);
+  const complete = round.requests > 0 && successes.length >= round.requests;
+  const matches = records.every((row) => row.provider + "/" + row.model === target && (!account || row.providerAccount === account.user));
+  if (!complete || !matches) {
+    round.error ??= "Route unverified / \u5B9E\u9645\u8DEF\u7531\u672A\u901A\u8FC7\u6838\u9A8C";
+    round.top = [];
+    return;
+  }
+  round.route = target;
+  const labels = new Set;
+  for (const row of records) {
+    const user = row.providerAccount || row.providerKeyId;
+    if (user)
+      labels.add(accountLabel(accountId(row.provider, user)));
+  }
+  if (labels.size)
+    round.account = [...labels].join(", ");
+}
+async function probe(dir, target, detect, options = {}, signal) {
   const start = Date.now();
-  const fail = (error, requests = 0) => ({ error, requests, ms: Date.now() - start, top: [], served: [], tokens: null, cost: null });
-  if (!validId(target))
+  const fail = (error, requests = 0) => ({
+    error,
+    requests,
+    ms: Date.now() - start,
+    top: [],
+    served: [],
+    tokens: null,
+    cost: null
+  });
+  const cancelled = (requests = 0) => ({
+    ...fail("Detection cancelled / \u68C0\u6D4B\u5DF2\u53D6\u6D88", requests),
+    cancelled: true
+  });
+  if (signal?.aborted)
+    return cancelled();
+  if (typeof target !== "string" || !validId(target))
     return fail("Invalid model ID");
-  let credential;
-  let url;
+  let clean;
+  try {
+    clean = validateOptions(target, options);
+  } catch {
+    return fail("Invalid check options / \u68C0\u6D4B\u53C2\u6570\u65E0\u6548");
+  }
+  const account = clean.account ? accountIndex.get(clean.account) : undefined;
+  const scope = account && account.provider + "/" + account.user;
+  const name = "model-guard-" + crypto.randomUUID().slice(0, 12);
+  let credentialId;
+  let sampling = false;
   try {
     const gateway = JSON.parse(readFileSync(join(dir, "gateway.json"), "utf8"));
     const port = Number(gateway.addr.split(":").pop());
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return fail("Invalid gateway port");
-    url = "http://127.0.0.1:" + port + "/v1";
-    const name = "model-guard-" + crypto.randomUUID().slice(0, 12);
-    credential = JSON.parse(await magpie("gateway-key", "issue", "--ttl", "10m", "--name", name, "--models", target, "--json"));
-    if (!credential.key || !credential.id || credential.models?.length !== 1 || credential.models[0] !== target)
+    const url = "http://127.0.0.1:" + port + "/v1";
+    const args = ["gateway-key", "issue", "--ttl", "10m", "--name", name, "--models", target];
+    if (scope)
+      args.push("--accounts", scope);
+    const credential = JSON.parse(await magpie(...args, "--json"));
+    if (typeof credential?.id !== "string" || !credential.id)
       return fail("Gateway scope mismatch");
-  } catch {
-    return fail("Gateway unavailable / \u65E0\u6CD5\u8FDE\u63A5\u7F51\u5173\u6216\u7B7E\u53D1\u9650\u6743\u5BC6\u94A5");
-  }
-  const tail = new UsageTail(dir);
-  try {
-    const round = await detect({ url, key: credential.key, target, signal: AbortSignal.timeout(360000) });
+    credentialId = credential.id;
+    if (signal?.aborted)
+      return cancelled();
+    if (typeof credential.key !== "string" || !credential.key || !Array.isArray(credential.models) || credential.models.length !== 1 || credential.models[0] !== target || scope && (!Array.isArray(credential.accounts) || credential.accounts.length !== 1 || credential.accounts[0] !== scope))
+      return fail("Gateway scope mismatch");
+    const tail = new UsageTail(dir);
+    const timeout = AbortSignal.timeout(360000);
+    const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    sampling = true;
+    const round = await detect({ url, key: credential.key, target, headers: clean.headers ?? {}, signal: stop });
     const records = [];
     for (let i = 0;i < 10; i++) {
-      records.push(...tail.read().filter((r) => r.callerKeyId === credential.id || r.callerKeyName === credential.name));
-      if (records.length >= round.requests)
+      records.push(...tail.read().filter((row) => row.callerKeyId ? row.callerKeyId === credentialId : row.callerKeyName === name));
+      if (stop.aborted || round.cancelled || records.length >= round.requests)
         break;
       await Bun.sleep(250);
     }
-    const served = records.flatMap((r) => r.served ? [r.served] : []);
-    if (served.length)
-      round.served = [...new Set(served)];
-    if (records.some((r) => r.provider + "/" + r.model !== target) || !round.error && records.length < round.requests) {
-      round.error = "Route unverified / \u5B9E\u9645\u8DEF\u7531\u672A\u901A\u8FC7\u6838\u9A8C";
+    verifyUsage(round, records, target, credential.key, account);
+    if (signal?.aborted || round.cancelled) {
+      round.cancelled = true;
+      round.error = "Detection cancelled / \u68C0\u6D4B\u5DF2\u53D6\u6D88";
       round.top = [];
     }
-    if (records.length && records.every((r) => r.in != null || r.out != null))
-      round.tokens = records.reduce((n, r) => n + (r.in ?? 0) + (r.out ?? 0), 0);
-    if (records.length && records.every((r) => typeof (r.cost_usd ?? r.cost) === "number"))
-      round.cost = records.reduce((n, r) => n + (r.cost_usd ?? r.cost ?? 0), 0);
     return round;
   } catch {
-    return fail("Probe failed / \u68C0\u6D4B\u5F02\u5E38", 3);
+    if (signal?.aborted)
+      return cancelled(sampling ? 3 : 0);
+    if (sampling)
+      return fail("Probe failed / \u68C0\u6D4B\u5F02\u5E38", 3);
+    return fail("Gateway unavailable / \u65E0\u6CD5\u8FDE\u63A5\u7F51\u5173\u6216\u7B7E\u53D1\u9650\u6743\u5BC6\u94A5");
   } finally {
-    await magpie("gateway-key", "remove", credential.id).catch(() => {});
+    if (credentialId)
+      await magpie("gateway-key", "remove", credentialId).catch(() => {});
   }
 }
 
-// outputs/magpie-model-guard/scheduler.ts
+// scheduler.ts
 var HOUR = 3600000;
 var REQUESTS_PER_ROUND = 3;
 var LEASE = 120000;
@@ -222,7 +359,7 @@ function failure(error, ms) {
   };
 }
 function verdict(round, job) {
-  if (round.error != null)
+  if (round.cancelled || round.error != null)
     return "error";
   const first = round.top[0];
   if (!job.expected || !first?.model || first.confidence == null || !Number.isFinite(first.confidence) || first.confidence < job.threshold)
@@ -284,6 +421,7 @@ class Scheduler {
       CREATE TABLE IF NOT EXISTS guard_schedule (
         target TEXT PRIMARY KEY, expected TEXT NOT NULL, enabled_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS guard_cancelled (target TEXT PRIMARY KEY, time INTEGER NOT NULL);
     `);
   }
   sync(targets, settings) {
@@ -310,7 +448,7 @@ class Scheduler {
     this.targets = available;
     const checksPerDay = Math.ceil(24 / settings.hours);
     this.perModel = settings.limit || checksPerDay * REQUESTS_PER_ROUND * 2;
-    for (const [id, trigger] of this.queue) {
+    for (const [id, { trigger }] of this.queue) {
       if (!this.allowed(id, trigger))
         this.queue.delete(id);
     }
@@ -327,12 +465,15 @@ class Scheduler {
     if (trigger === "manual")
       return true;
     const schedule = this.db.query(`
-      SELECT enabled_at, (
+      SELECT enabled_at, c.time AS cancelled, (
         SELECT time FROM guard_records r WHERE r.target = s.target AND r.expected = s.expected
         ORDER BY time DESC LIMIT 1
-      ) AS last FROM guard_schedule s WHERE s.target = ?
+      ) AS last FROM guard_schedule s LEFT JOIN guard_cancelled c ON c.target = s.target
+      WHERE s.target = ?
     `).get(id);
     if (!schedule)
+      return false;
+    if (schedule.cancelled != null && now - schedule.cancelled < this.settings.hours * HOUR)
       return false;
     const first = schedule.last == null || schedule.last < schedule.enabled_at;
     if (first && trigger === "usage")
@@ -351,13 +492,14 @@ class Scheduler {
         if (!this.allowed(id, "timer") || id === this.active?.target || this.queue.has(id))
           continue;
         const trigger = used.has(id) ? "usage" : "timer";
-        if (this.due(id, trigger, now) && this.hasBudget(id, now))
-          this.queue.set(id, trigger);
+        if (this.due(id, trigger, now) && this.hasBudget(id, now)) {
+          this.queue.set(id, { trigger, options: {} });
+        }
       }
     }
     this.start();
   }
-  check(id) {
+  check(id, options = {}) {
     if (!this.targets.has(id))
       throw new Error("Unknown target");
     if (!this.allowed(id, "manual"))
@@ -366,8 +508,28 @@ class Scheduler {
       throw new Error("Check already running");
     if (!this.hasBudget(id, Date.now()))
       throw new Error("Daily request limit reached");
-    this.queue.set(id, "manual");
+    this.queue.set(id, { trigger: "manual", options: structuredClone(options) });
     this.start();
+  }
+  deferAutomatic(id) {
+    this.db.run(`INSERT INTO guard_cancelled(target, time) VALUES (?, ?)
+      ON CONFLICT(target) DO UPDATE SET time = excluded.time`, id, Date.now());
+  }
+  cancel(id) {
+    if (this.queue.has(id)) {
+      this.deferAutomatic(id);
+      this.queue.delete(id);
+      return true;
+    }
+    const job = this.active;
+    if (!job || job.target !== id)
+      return false;
+    if (!job.controller.signal.aborted) {
+      this.deferAutomatic(id);
+      job.progress = { stage: "cancelling", samples: job.progress.samples };
+      job.controller.abort();
+    }
+    return true;
   }
   charge(id, now) {
     if (!this.hasBudget(id, now))
@@ -381,7 +543,7 @@ class Scheduler {
     this.db.run("UPDATE guard_records SET lease = NULL WHERE lease <= ?", now);
     if (this.db.query("SELECT 1 FROM guard_records WHERE lease IS NOT NULL").get())
       return;
-    for (const [target, trigger] of this.queue) {
+    for (const [target, { trigger, options }] of this.queue) {
       this.queue.delete(target);
       if (!this.allowed(target, trigger) || !this.due(target, trigger, now))
         continue;
@@ -392,7 +554,16 @@ class Scheduler {
       const result = this.db.run(`INSERT INTO guard_records
         (time, target, expected, trigger, status, rounds, version, bank, lease)
         VALUES (?, ?, ?, ?, 'error', ?, ?, ?, ?)`, now, target, expected, trigger, fallback, this.version, this.bank, now + LEASE);
-      return { id: Number(result.lastInsertRowid), target, trigger, expected, threshold: this.settings.threshold };
+      return {
+        id: Number(result.lastInsertRowid),
+        target,
+        trigger,
+        expected,
+        options,
+        threshold: this.settings.threshold,
+        controller: new AbortController,
+        progress: { stage: "loading", samples: 0 }
+      };
     }
   }
   start() {
@@ -407,19 +578,30 @@ class Scheduler {
       this.start();
     });
   }
-  async measure(id) {
+  async measure(job) {
     const start = Date.now();
+    const { signal } = job.controller;
+    job.progress = { stage: "loading", samples: 0 };
+    let accepting = true;
     try {
-      return await this.probe(id);
+      return await this.probe(job.target, structuredClone(job.options), signal, ({ stage, samples }) => {
+        if (accepting && !signal.aborted)
+          job.progress = { stage, samples };
+      });
     } catch (error) {
-      return failure(error, Date.now() - start);
+      const result = failure(error, Date.now() - start);
+      if (error instanceof Error && error.name === "AbortError")
+        result.cancelled = true;
+      return result;
+    } finally {
+      accepting = false;
     }
   }
   async run(job) {
-    const first = await this.measure(job.target);
+    const first = await this.measure(job);
     const rounds = [first];
     let status = verdict(first, job);
-    if (status === "suspect" && this.allowed(job.target, job.trigger) && this.targets.get(job.target)?.expected === job.expected) {
+    if (status === "suspect" && !job.controller.signal.aborted && this.allowed(job.target, job.trigger) && this.targets.get(job.target)?.expected === job.expected) {
       const retry = this.db.transaction(() => {
         const now = Date.now();
         const saved = this.db.run(`UPDATE guard_records SET status = 'suspect', rounds = ?, lease = ?
@@ -427,7 +609,7 @@ class Scheduler {
         return saved.changes === 1 && this.charge(job.target, now);
       }).immediate();
       if (retry) {
-        const second = await this.measure(job.target);
+        const second = await this.measure(job);
         rounds.push(second);
         if (verdict(second, job) === "suspect" && second.top[0].model === first.top[0].model) {
           status = "alert";
@@ -435,6 +617,12 @@ class Scheduler {
           status = second.error ? "error" : "uncertain";
         }
       }
+    }
+    const last = rounds[rounds.length - 1];
+    if (job.controller.signal.aborted || last.cancelled) {
+      status = "error";
+      rounds[rounds.length - 1] = { ...last, cancelled: true, error: last.error || "Cancelled" };
+      this.deferAutomatic(job.target);
     }
     this.db.run(`UPDATE guard_records SET status = ?, rounds = ?, version = ?, bank = ?, lease = NULL
       WHERE id = ? AND lease IS NOT NULL`, status, JSON.stringify(rounds), first.version ?? this.version, first.bank ?? this.bank, job.id);
@@ -446,6 +634,13 @@ class Scheduler {
       FROM guard_records WHERE lease IS NULL OR lease <= ? ORDER BY id DESC
     `).all(now).map((row) => ({ ...row, rounds: JSON.parse(row.rounds) }));
     const running = this.db.query("SELECT target FROM guard_records WHERE lease > ?").all(now).map((row) => row.target);
+    const progress = {};
+    for (const id of this.queue.keys())
+      progress[id] = { stage: "queued", samples: 0 };
+    for (const id of running)
+      progress[id] = { stage: "loading", samples: 0 };
+    if (this.active)
+      progress[this.active.target] = { ...this.active.progress };
     const daily = this.db.query("SELECT target, used FROM guard_daily WHERE day = ?").all(midnight(now));
     const models = new Set(daily.map((row) => row.target));
     for (const target of this.targets.values()) {
@@ -457,13 +652,15 @@ class Scheduler {
       incidents: incidents(rows),
       used: daily.reduce((sum, row) => sum + row.used, 0),
       limit: this.perModel * models.size,
-      running: [...new Set([...running, ...this.queue.keys()])]
+      running: [...new Set([...running, ...this.queue.keys()])],
+      progress
     };
   }
 }
 
-// outputs/magpie-model-guard/plugin.ts
-async function website(input, timeout) {
+// plugin.ts
+async function website(input, timeout, signal, report) {
+  signal?.throwIfAborted();
   const node = Bun.which("node");
   if (!node)
     throw new Error("Node.js unavailable");
@@ -475,18 +672,47 @@ async function website(input, timeout) {
   const proc = Bun.spawn([node, join2(import.meta.dir, "worker.cjs")], {
     env,
     windowsHide: true,
-    stdin: new Blob([JSON.stringify(input)]),
+    stdin: "pipe",
     stdout: "pipe",
     stderr: "ignore"
   });
-  const timer = setTimeout(() => proc.kill(), timeout);
+  let fallback;
+  const stop = () => {
+    if (fallback)
+      return;
+    fallback = setTimeout(() => proc.kill(), 5000);
+    proc.stdin.end();
+  };
+  const timer = setTimeout(stop, timeout);
+  signal?.addEventListener("abort", stop, { once: true });
   try {
-    const [code, text] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-    if (code)
+    proc.stdin.write(JSON.stringify(input) + `
+`);
+    await proc.stdin.flush();
+    let pending = "";
+    let result;
+    const decoder = new TextDecoder;
+    for await (const chunk of proc.stdout) {
+      const lines = (pending + decoder.decode(chunk, { stream: true })).split(`
+`);
+      pending = lines.pop();
+      for (const line of lines) {
+        const message = JSON.parse(line);
+        if (message.progress)
+          report?.(message.progress);
+        else
+          result = message.result;
+      }
+    }
+    if (await proc.exited || result === undefined)
       throw new Error("Dubias unavailable");
-    return JSON.parse(text);
+    return result;
   } finally {
     clearTimeout(timer);
+    clearTimeout(fallback);
+    signal?.removeEventListener("abort", stop);
+    if (proc.exitCode === null)
+      proc.kill();
   }
 }
 function exportRows(dir, rows, format) {
@@ -524,7 +750,8 @@ function serve(port) {
   let issue = "\u6B63\u5728\u8FDE\u63A5 Dubias \u5B98\u7F51\u2026";
   let busy = false;
   let refreshed = 0;
-  const scheduler = new Scheduler(db, (id) => probe(root, id, ({ url, key, target }) => website({ url, key, target }, 355000)), "Dubias Web", "live");
+  let accountList = {};
+  const scheduler = new Scheduler(db, (id, options, signal, report) => probe(root, id, ({ url, key, target, headers, signal: stop }) => website({ url, key, target, headers }, 355000, stop, report), options, signal), "Dubias Web", "live");
   function sync() {
     targets = catalog(listing, bank, settings);
     scheduler.sync(targets, settings);
@@ -534,7 +761,8 @@ function serve(port) {
       return;
     busy = true;
     try {
-      const result = await magpie("models");
+      const [result, available] = await Promise.all([magpie("models"), accounts()]);
+      accountList = available;
       if (!catalog(result, []).length)
         throw new Error("Empty catalog");
       listing = result;
@@ -570,11 +798,14 @@ function serve(port) {
     const body = await request.json();
     switch (body.action) {
       case "state":
-        return { settings, targets, bank, ...scheduler.state(), error: issue };
+        return { settings, targets, bank, accounts: accountList, ...scheduler.state(), error: issue };
       case "check":
         if (!targets.some((t) => t.id === body.target && t.expected))
           throw new Error("Unsupported target");
-        scheduler.check(body.target);
+        scheduler.check(body.target, validateOptions(body.target, body.options ?? {}));
+        return {};
+      case "cancel":
+        scheduler.cancel(body.target);
         return {};
       case "save": {
         if (!listing || !bank.length)

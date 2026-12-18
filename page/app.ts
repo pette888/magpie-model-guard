@@ -2,6 +2,8 @@ import type { Target, Settings, RecordRow, Round } from '../types'
 
 type Incident = { target: string, model: string, start: number, end: number | null, count: number }
 type State = {
+  accounts?: Record<string, { id: string, label: string }[]>
+  progress?: Record<string, { stage: string, samples: number }>
   settings: Settings
   targets: Target[]
   bank: string[]
@@ -12,9 +14,11 @@ type State = {
   running: string[]
   error: string
 }
-type Tab = 'monitor' | 'history' | 'incidents'
+type Tab = 'monitor' | 'history' | 'incidents' | 'manual'
 type Action = { action: 'state' } | { action: 'save', settings: Settings }
-  | { action: 'check', target: string } | { action: 'export', format: 'csv' | 'json', ids: number[] }
+  | { action: 'check', target: string, options?: { account?: string, headers?: Record<string,string> } }
+  | { action: 'cancel', target: string }
+  | { action: 'export', format: 'csv' | 'json', ids: number[] }
 
 const byId = (id: string) => document.getElementById(id)!
 const dialog = byId('dialog') as HTMLDialogElement
@@ -35,7 +39,7 @@ function preference(key: string, value?: string) {
 const desktop = new URLSearchParams(location.search)
 let modeOverride = preference('guard-theme') || (desktop.get('theme') === 'dark' ? 'dark' : null)
 let english = (preference('guard-lang') || desktop.get('lang') || 'zh').startsWith('en')
-let tab: Tab = 'monitor'
+let tab: Tab = desktop.has('provider') ? 'manual' : 'monitor'
 let page = 0
 let state: State | undefined
 let draft: Settings
@@ -52,6 +56,7 @@ let targets = new Map<string, Target>()
 let visibleTargets: Target[] = []
 let filteredRows: RecordRow[] = []
 const filters = {
+  manual: { provider: desktop.get('provider') || '', query: '' },
   monitor: { query: '', provider: '', status: '', scope: '' },
   history: { query: '', target: '', status: '', trigger: '', from: '', to: '', range: '' },
   incidents: { query: '', scope: '' }
@@ -164,7 +169,7 @@ function dirty() {
     Object.keys(aliases).some(id => aliases[id] !== draft.aliases[id])
 }
 function busy(id: string) {
-  return pending.has(id) || state!.running.includes(id)
+  return pending.has(id) || state!.running.includes(id) || !!state!.progress?.[id] || cancelling.has(id)
 }
 function currentStatus(id: string) {
   return busy(id) ? 'running' : unresolved.has(id) ? 'alert' : rowsByTarget.get(id)?.[0]?.status || (targets.get(id)?.expected ? 'idle' : 'unsupported')
@@ -173,7 +178,7 @@ function eligible() {
   return state!.targets.filter(item => item.expected && draft.selected.includes(item.id) && !busy(item.id))
 }
 function renderHeader() {
-  const tabs = { monitor: t('监控面板', 'Overview'), history: t('检测记录', 'History'), incidents: t('异常时段', 'Incidents') }
+  const tabs = { monitor: t('监控面板', 'Overview'), manual: t('手动检测','Manual'), history: t('检测记录', 'History'), incidents: t('异常时段', 'Incidents') }
   const open = state?.incidents.filter(i => i.end == null).length || 0
   replace(byId('tabs'), Object.entries(tabs).map(([key, label]) =>
     `<button data-action="tab" data-value="${key}" aria-pressed="${tab === key}">${label}${
@@ -184,7 +189,7 @@ function renderHeader() {
     return
   }
   const auto = state.settings.enabled
-  const active = new Set([...state.running, ...pending]).size
+  const active = new Set([...state.running, ...Object.keys(state.progress || {}), ...pending]).size
   const monitor = tab === 'monitor'
   const status = `<span class="badge ${auto ? 'ok' : 'idle'}">${auto ? t('自动监控中', 'Auto on') : t('自动监控已关', 'Auto off')}</span>`
   const actions = monitor ? button('settings', t('监控设置', 'Settings'), 'sliders', '', '', saving) +
@@ -212,7 +217,7 @@ function renderHeader() {
       metric('gauge', t('今日请求', 'Requests today'), state.used, '/ ' + number(state.limit), track(state.used, state.limit)))
     for (const bar of metrics.querySelectorAll<HTMLElement>('[data-count]')) bar.style.flexGrow = bar.dataset.count!
   }
-  byId('changes').hidden = !dirty()
+  byId('changes').hidden = !dirty() || tab === 'manual'
   replace(byId('changes'), `<strong>${t('设置尚未保存', 'Unsaved settings')}</strong>` +
     button('discard', t('撤销', 'Discard'), undefined, '', '', saving) +
     button('save', saving ? t('保存中…', 'Saving…') : t('保存设置', 'Save settings'), 'check', '', 'primary', saving))
@@ -224,6 +229,7 @@ function option(value: string, label: string, selected: string) {
   return `<option value="${escapeHtml(value)}" ${selected === value ? 'selected' : ''}>${escapeHtml(label)}</option>`
 }
 function renderFilters() {
+  if (tab === 'manual') return manualFilters()
   const f: Record<string, string> = filters[tab]
   const search = t('搜索模型或供应商', 'Search model or provider')
   const select = (key: string, label: string, choices: Record<string, string>) =>
@@ -389,10 +395,278 @@ function historyStats(rows: RecordRow[]) {
     <small class="formula">${t('异常率按疑似降智次数占成功检测次数计算。连续时长截至区间内最后一次检测，统计不受状态筛选影响。','Anomalies per successful check. Streak ends at the last check in range. Status filters only affect the table.')}</small>`
 }
 
+const manualTargets = new Set<string>()
+const accountChoices = new Map<string,string>()
+const lastManualId = new Map<string,number>()
+const failedChecks = new Map<string,string>()
+const cancelling = new Set<string>()
+const workbenchJobs = new Set<string>()
+const requestedStops = new Set<string>()
+const headerNames = ['user-agent', 'accept-language', 'x-client-name', 'x-client-version',
+  'x-app-name', 'originator', 'anthropic-beta', 'x-stainless-lang', 'x-stainless-os']
+let headerText = ''
+let preset = ''
+let submitting = false
+let visibleManual: Target[] = []
+
+function presets() {
+  return [
+    ['', t('默认请求头', 'Default headers'), ''],
+    ['magpie', 'Magpie', 'x-app-name: Magpie\nx-client-name: Magpie'],
+    ['zh', t('简体中文', 'Chinese'), 'accept-language: zh-CN,zh;q=0.9'],
+    ['en', t('美式英语', 'English (US)'), 'accept-language: en-US,en;q=0.9'],
+    ['custom', t('自定义', 'Custom'), headerText]
+  ]
+}
+
+function parseHeaders() {
+  const values: Record<string,string> = {}
+  for (const line of headerText.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const colon = line.indexOf(':')
+    const key = line.slice(0, colon).trim().toLowerCase()
+    const value = line.slice(colon+1).trim()
+    if (colon < 1 || !headerNames.includes(key) || !/^[\x20-\x7e]{1,256}$/.test(value) || key in values) {
+      throw new Error(t('请使用允许的请求头，每项仅一次，值为 1–256 个可打印 ASCII 字符','Use allowed headers once each with 1–256 printable ASCII characters'))
+    }
+    values[key] = value
+  }
+  return values
+}
+
+function manualFilters() {
+  const f = filters.manual
+  const providers = new Map(state!.targets.map(item => [item.provider, item.name]))
+  if (f.provider && !providers.has(f.provider)) providers.set(f.provider, f.provider)
+  const search = t('搜索供应商、品牌或模型','Find provider, brand or model')
+  const all = t('全部供应商','All providers')
+  replace(byId('manualFilters'), `<h2>${t('选择模型','Select models')}</h2>
+    <select data-filter="provider" aria-label="${all}">${option('',all,f.provider)}
+    ${[...providers].map(([id, name])=>option(id,name,f.provider)).join('')}</select>
+    <label class="search">${icon('search')}<input type="search" data-filter="query" aria-label="${search}"
+      placeholder="${search}" value="${escapeHtml(f.query)}"></label>`)
+  // Keep the editor mounted during polling so that focus and selection survive.
+  const editor = byId('headerEditor')
+  if (editor.lang === document.documentElement.lang) return
+  editor.lang = document.documentElement.lang
+  const headers = t('请求头','Request headers')
+  editor.innerHTML = `<div class="line"><label for="requestHeaders">${headers}</label>
+    <select id="preset" aria-label="${t('请求头预设','Header preset')}">
+    ${presets().map(([id,name])=>option(id,name,preset)).join('')}</select></div>
+    <textarea id="requestHeaders" rows="3" spellcheck="false" autocomplete="off"
+      placeholder="${t('每行一项，例如','One per line, e.g.')} x-client-name: Magpie">${escapeHtml(headerText)}</textarea>
+    <details><summary>${t('允许的请求头','Allowed headers')}</summary>${headerNames.join(' · ')}</details>`
+}
+
+function renderCatalog() {
+  const f = filters.manual
+  visibleManual = state!.targets.filter(item => (!f.provider || f.provider === item.provider) &&
+    matches(f.query,item.name,item.id,item.brand,item.expected))
+  const selectable = visibleManual.filter(item=>item.expected)
+  const all = selectable.length > 0 && selectable.every(item => manualTargets.has(item.id))
+  const label = t('选择筛选结果','Select filtered')
+  const list = visibleManual.map(item => `<label>${checkbox('manualPick',item.id,manualTargets.has(item.id),item.id,!item.expected || (manualTargets.has(item.id) && busy(item.id)))}
+    ${identity(item.id)}${!item.expected ? badge('unsupported') : busy(item.id) ? badge('running') : ''}</label>`).join('')
+  replace(byId('catalog'), `<label class="bulk">${checkbox('manualAll','',all,label,!selectable.length)}
+    ${label} · ${selectable.length}</label><div class="scroll">${list ||
+    `<p>${t('没有匹配模型','No matching models')}</p>`}</div>`)
+  const box = byId('catalog').querySelector('input')!
+  box.indeterminate = !all && visibleManual.some(item => manualTargets.has(item.id))
+}
+
+function providerAccounts(provider: string) {
+  const choices = state!.accounts?.[provider]
+  return Array.isArray(choices) ? choices : []
+}
+function renderAccounts(ids: string[]) {
+  const providers = new Map<string,string>()
+  if (filters.manual.provider) providers.set(filters.manual.provider, filters.manual.provider)
+  for (const id of ids) {
+    const item = targets.get(id)
+    if (item) providers.set(item.provider,item.name)
+  }
+  const choices = [...providers].map(([provider,name])=>{
+    const accounts = providerAccounts(provider)
+    const selected = accountChoices.get(provider) || ''
+    const missing = selected && !accounts.some(item=>item.id === selected)
+    const unavailable = t('账号已失效，请重选','Account unavailable · reselect')
+    return `<label>${escapeHtml(name)}<select data-account="${escapeHtml(provider)}">
+      ${option('',t('默认账号','Default account'),selected)}
+      ${missing ? option(selected,unavailable,selected) : ''}
+      ${accounts.map(item=>option(item.id,item.label,selected)).join('')}</select></label>`
+  })
+  replace(byId('accounts'), `<h2>${t('检测账号','Accounts')}</h2>${choices.join('') ||
+    `<p>${t('选择供应商或模型后可指定账号','Choose a provider or model to select an account.')}</p>`}`)
+}
+
+function routeInfo(round: Round) {
+  const info = (value: unknown) => escapeHtml(typeof value === 'string' ? value || '—' : value == null ? '—' : JSON.stringify(value))
+  return `<small>${t('实际路由','Actual route')}　${info(round.route)}</small>
+    <small>${t('账号','Account')}　${info(round.account)}</small>`
+}
+function wasCancelled(row: RecordRow) {
+  return row.rounds.some(round => round.cancelled)
+}
+function resultFor(id: string) {
+  const row = rowsByTarget.get(id)?.find(row=>row.trigger === 'manual')
+  if (busy(id) || failedChecks.has(id) || row?.id === lastManualId.get(id)) return
+  return row
+}
+function sampleProgress(id: string) {
+  const progress = state!.progress?.[id]
+  const stage = cancelling.has(id) ? 'cancelling' : progress?.stage || (pending.has(id) ? 'queued' : 'loading')
+  const names: Record<string,string> = {
+    queued: t('排队中','Queued'), loading: t('加载中','Loading'), sampling: t('采样中','Sampling'),
+    scoring: t('评分中','Scoring'), cancelling: t('取消中','Cancelling')
+  }
+  const count = stage === 'scoring' ? 3 : Math.min(3, Math.max(0, progress?.samples || 0))
+  return `<div class="line"><span>${names[stage] || t('检测中','Running')} · ${count}/3</span>
+    ${button('stopManual',t('取消','Cancel'),'close',id,'compact',stage === 'cancelling' || !workbenchJobs.has(id))}</div>
+    <progress value="${count}" max="3"></progress>`
+}
+function comparisonCard(id: string) {
+  const row = resultFor(id)
+  const failure = failedChecks.get(id)
+  let content = `<p>${t('暂无手动检测结果','No manual result yet')}</p>`
+  if (busy(id)) content = sampleProgress(id)
+  else if (failure) content = `<p class="error-text">${escapeHtml(failure)}</p>`
+  else if (requestedStops.has(id) && !row) content = `<p>${t('已取消','Cancelled')}</p>`
+  else if (row) {
+    const status = wasCancelled(row) ? t('已取消','Cancelled') : badge(row.status)
+    content = `<div class="line">${status}<small>${date(row.time)}</small></div>
+      <small>${t('参考模型','Reference')}　${escapeHtml(row.expected || '—')}</small>
+      ${row.rounds.map(roundDetails).join('')}
+      ${button('copyResult',t('复制 JSON','Copy JSON'),undefined,id,'compact')}`
+  }
+  return `<article class="panel"><div class="line">${identity(id)}
+    ${button('removeManual',t('移除','Remove'),'close',id,'square ghost',busy(id))}</div>${content}</article>`
+}
+function renderWorkbench() {
+  const ids = [...manualTargets]
+  renderCatalog()
+  renderAccounts(ids)
+  const ready = ids.filter(id=>targets.get(id)?.expected && !busy(id))
+  const active = ids.filter(id=>busy(id) && workbenchJobs.has(id))
+  const results = ids.filter(resultFor)
+  replace(byId('runControls'), `<strong>${t('已选','Selected')} ${ids.length}</strong><div class="actions">
+    ${button('clearManual',t('清空','Clear'),undefined,'','ghost',!ids.length || active.length === ids.length)}
+    ${results.length ? button('copyAll',t('复制全部 JSON','Copy all JSON')) : ''}
+    ${active.length ? button('cancelBatch',t('取消全部','Cancel all'),undefined,'','',active.every(id=>cancelling.has(id))) : ''}
+    ${button('runManual',t('开始检测','Run checks')+' ('+ready.length+')','play','','primary',!ready.length || submitting)}
+    </div>`)
+  replace(byId('comparison'), ids.length ? `<h2>${t('候选排名 · 最近手动检测','Candidate rankings · Latest manual checks')}</h2>
+    <div class="cards scroll">${ids.map(comparisonCard).join('')}</div>` :
+    `<div class="panel empty">${icon('pulse')}${t('选择多个模型，并排比较候选排名','Select models to compare candidate rankings')}</div>`)
+}
+
+async function runManual() {
+  if (submitting) return
+  const ids = [...manualTargets].filter(id=>targets.get(id)?.expected && !busy(id))
+  let headers: Record<string,string>
+  try {
+    headers = parseHeaders()
+  } catch (error) {
+    toast(errorMessage(error),true)
+    byId('requestHeaders').focus()
+    return
+  }
+  const jobs: Extract<Action,{action:'check'}>[] = []
+  for (const target of ids) {
+    const {provider,name} = targets.get(target)!
+    const account = accountChoices.get(provider)
+    if (account && !providerAccounts(provider).some(item=>item.id === account)) {
+      toast(name + t(' · 请重新选择账号',' · Select an available account'),true)
+      return
+    }
+    const options = { account, headers: Object.keys(headers).length ? headers : undefined }
+    jobs.push({action:'check',target,options: account || options.headers ? options : undefined})
+  }
+  byId('notice').hidden = true
+  submitting = true
+  for (const target of ids) {
+    lastManualId.set(target, rowsByTarget.get(target)?.find(row=>row.trigger === 'manual')?.id ?? -1)
+    failedChecks.delete(target)
+    requestedStops.delete(target)
+    workbenchJobs.add(target)
+    pending.add(target)
+  }
+  render()
+  try {
+    for (const job of jobs) {
+      const target = job.target
+      try {
+        if (cancelling.has(target)) {
+          requestedStops.add(target)
+          continue
+        }
+        await api(job)
+        if (cancelling.has(target)) {
+          await api({action:'cancel',target})
+          requestedStops.add(target)
+        }
+      } catch (error) {
+        failedChecks.set(target,errorMessage(error))
+        workbenchJobs.delete(target)
+      } finally {
+        pending.delete(target)
+        cancelling.delete(target)
+      }
+    }
+  } finally {
+    submitting = false
+    await refresh(true)
+  }
+}
+async function cancelManual(ids: string[]) {
+  const active = ids.filter(id=>busy(id) && workbenchJobs.has(id) && !cancelling.has(id))
+  active.forEach(id=>cancelling.add(id))
+  render()
+  for (const target of active) {
+    if (pending.has(target)) continue
+    try {
+      await api({ action: 'cancel',target })
+      requestedStops.add(target)
+      lastManualId.set(target, rowsByTarget.get(target)?.find(row=>row.trigger === 'manual')?.id ?? -1)
+    } catch (error) {
+      toast(errorMessage(error),true)
+    } finally {
+      cancelling.delete(target)
+    }
+  }
+  await refresh(true)
+}
+async function copyResults(id?: string) {
+  const rows = [...manualTargets].map(resultFor).filter((row): row is RecordRow => !!row)
+  const data = id ? rows.find(row=>row.target === id) : rows
+  if (!data) return
+  const json = JSON.stringify(data,null,2)
+  try {
+    if (window.self !== window.top && !(document as Document & { featurePolicy?: { allowsFeature(name: string): boolean } }).featurePolicy?.allowsFeature('clipboard-write')) {
+      throw new Error('Clipboard permission unavailable')
+    }
+    await navigator.clipboard.writeText(json)
+  } catch {
+    // Opaque frames can deny clipboard access. Keep a selectable fallback.
+    modal(t('复制 JSON','Copy JSON'),`<textarea readonly id="jsonOutput" rows="12">${escapeHtml(json)}</textarea>`,true)
+    const output = byId('jsonOutput') as HTMLTextAreaElement
+    output.select()
+    try {
+      if (!document.execCommand('copy')) return
+    } catch {
+      return
+    }
+    dialog.close()
+  }
+  toast(t('已复制 JSON','JSON copied'))
+}
+
 function renderResults(): void {
   if (!state) return
   unresolved = new Set(state.incidents.filter(item => item.end == null).map(item => item.target))
   renderPicker()
+  byId('workbench').hidden = tab !== 'manual'
+  byId('panel').hidden = tab === 'manual'
+  if (tab === 'manual') return renderWorkbench()
   let headers: string[], lines: string[], total: number
   let extra = ''
   let partial = false
@@ -511,15 +785,16 @@ function roundDetails(round: Round, index: number) {
   ]
   return `<section class="round"><h3>${t('第 '+(index+1)+' 轮','Round '+(index+1))}</h3>
     <small>${stats.join('　·　')}</small><p>${t('服务端返回','Served')}　${escapeHtml(round.served.join(', ') || '—')}</p>
+    ${routeInfo(round)}
     ${round.error ? `<p class="error-text">${escapeHtml(round.error)}</p>` : ''}
-    ${round.top.map(item => `<div class="score"><span>${escapeHtml(item.model)}</span>
+    ${round.top.map((item, rank) => `<div class="score"><span><b>${rank+1}</b> ${escapeHtml(item.model)}</span>
       ${item.confidence == null ? '<span></span>' : `<progress value="${item.confidence}" max="100"></progress>`}
       <strong>${percent(item.confidence)}</strong></div>`).join('')}</section>`
 }
 function details(id: number) {
   const row = state!.rows.find(r => r.id === id)
   if (!row) return
-  modal(t('检测详情','Check details') + ' #' + id, `<div class="line">${identity(row.target)}${badge(row.status)}</div>
+  modal(t('检测详情','Check details') + ' #' + id, `<div class="line">${identity(row.target)}${wasCancelled(row) ? t('已取消','Cancelled') : badge(row.status)}</div>
     <p>${date(row.time)} · ${triggers()[row.trigger]} · ${escapeHtml(row.target)}</p>
     <p>${t('参考模型','Reference')}　<strong>${escapeHtml(row.expected || '—')}</strong></p>
     ${row.rounds.map(roundDetails).join('')}
@@ -573,6 +848,9 @@ async function refresh(force = false) {
     const updateFilters = first || next.targets.some(item => targets.get(item.id)?.name !== item.name) ||
       next.targets.length !== targets.size || next.rows.some(row => !rowsByTarget.has(row.target) && !targets.has(row.target))
     state = next
+    for (const id of workbenchJobs) {
+      if (!submitting && !busy(id)) workbenchJobs.delete(id)
+    }
     targets = new Map(next.targets.map(target=>[target.id,target]))
     rowsByTarget = new Map()
     for (const row of next.rows) {
@@ -696,6 +974,16 @@ document.addEventListener('click', event => {
       theme()
       break
     case 'refresh': void refresh(true); break
+    case 'runManual': void runManual(); break
+    case 'stopManual': void cancelManual([value]); break
+    case 'cancelBatch': void cancelManual([...manualTargets]); break
+    case 'copyResult': void copyResults(value); break
+    case 'copyAll': void copyResults(); break
+    case 'removeManual': manualTargets.delete(value); renderWorkbench(); break
+    case 'clearManual':
+      for (const id of manualTargets) if (!busy(id)) manualTargets.delete(id)
+      renderWorkbench()
+      break
     case 'tab': navigate(value as Tab); break
     case 'records': navigate('history',value); break
     case 'period': {
@@ -729,6 +1017,19 @@ document.addEventListener('click', event => {
 })
 document.addEventListener('input', event => {
   const input = event.target as HTMLInputElement
+  if (input.dataset.account) accountChoices.set(input.dataset.account, input.value)
+  if (input.id === 'preset') {
+    preset = input.value
+    headerText = presets().find(item => item[0] === preset)?.[2] || ''
+    const editor = byId('requestHeaders') as HTMLTextAreaElement
+    editor.value = headerText
+  }
+  if (input.id === 'requestHeaders') {
+    headerText = input.value
+    preset = headerText ? 'custom' : ''
+    const select = byId('preset') as HTMLSelectElement
+    select.value = preset
+  }
   if (input.form?.id === 'settings') {
     const data = new FormData(input.form)
     byId('forecast').textContent = estimate(Number(data.get('hours')), Number(data.get('limit')), data.has('enabled'))
@@ -754,6 +1055,16 @@ document.addEventListener('input', event => {
 document.addEventListener('change', event => {
   const input = event.target as HTMLInputElement
   const { action, value } = input.dataset
+  if (action === 'manualPick' || action === 'manualAll') {
+    const ids = action === 'manualPick' ? [value!] : visibleManual.filter(item=>item.expected).map(item => item.id)
+    for (const id of ids) {
+      if (input.checked) manualTargets.add(id)
+      else if (!busy(id)) manualTargets.delete(id)
+    }
+    renderWorkbench()
+    input.checked = action === 'manualPick' ? manualTargets.has(value!) : visibleManual.filter(item=>item.expected).every(item=>manualTargets.has(item.id))
+    return
+  }
   if (!action || input.type !== 'checkbox') return
   if (['select', 'selectAll', 'group', 'leaf'].includes(action)) {
     const ids = action === 'selectAll' ? visibleTargets.map(item => item.id) : groups.get(value!) || [value!]
@@ -804,4 +1115,7 @@ window.addEventListener('beforeunload', event => {
 theme()
 renderHeader()
 void refresh()
-setInterval(() => void refresh(), 5000)
+setInterval(() => {
+  if (tab === 'manual' && [...manualTargets].some(busy)) void refresh()
+  else if (Date.now() - lastSync >= 5000) void refresh()
+}, 1000)

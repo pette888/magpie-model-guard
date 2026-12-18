@@ -3,11 +3,12 @@ import { mkdirSync,writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { catalog,validate } from "./catalog"
-import { magpie,probe,UsageTail } from "./gateway"
+import { accounts,magpie,probe,UsageTail,validateOptions } from "./gateway"
 import { Scheduler } from "./scheduler"
-import type { RecordRow,Settings,Target,Round } from "./types"
+import type { RecordRow,Settings,Target,Round,Progress } from "./types"
 
-async function website<T>(input:object, timeout:number):Promise<T> {
+async function website<T>(input:object, timeout:number, signal?:AbortSignal, report?:(p:Progress)=>void):Promise<T> {
+  signal?.throwIfAborted()
   const node=Bun.which("node")
   if (!node) throw new Error("Node.js unavailable")
   const env:Record<string,string>={}
@@ -15,14 +16,40 @@ async function website<T>(input:object, timeout:number):Promise<T> {
     if(value && /^(PATH|SYSTEMROOT|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|PROGRAMFILES(\(X86\))?|LANG|DISPLAY|COMSPEC|WINDIR)$/i.test(key)) env[key]=value
   }
   const proc=Bun.spawn([node,join(import.meta.dir,"worker.cjs")],{
-    env,windowsHide:true,stdin:new Blob([JSON.stringify(input)]),stdout:"pipe",stderr:"ignore"
+    env,windowsHide:true,stdin:"pipe",stdout:"pipe",stderr:"ignore"
   })
-  const timer=setTimeout(()=>proc.kill(),timeout)
+  // Closing the pipe also notifies the worker when the plugin host exits.
+  let fallback:ReturnType<typeof setTimeout>|undefined
+  const stop=()=>{
+    if(fallback) return
+    fallback=setTimeout(()=>proc.kill(),5000)
+    proc.stdin.end()
+  }
+  const timer=setTimeout(stop,timeout)
+  signal?.addEventListener("abort",stop,{once:true})
   try {
-    const [code,text]=await Promise.all([proc.exited,new Response(proc.stdout).text()])
-    if(code) throw new Error("Dubias unavailable")
-    return JSON.parse(text)
-  } finally {clearTimeout(timer)}
+    proc.stdin.write(JSON.stringify(input)+"\n")
+    await proc.stdin.flush()
+    let pending=""
+    let result:T|undefined
+    const decoder=new TextDecoder()
+    for await(const chunk of proc.stdout){
+      const lines=(pending+decoder.decode(chunk,{stream:true})).split("\n")
+      pending=lines.pop()!
+      for(const line of lines){
+        const message=JSON.parse(line)
+        if(message.progress) report?.(message.progress)
+        else result=message.result
+      }
+    }
+    if(await proc.exited || result===undefined) throw new Error("Dubias unavailable")
+    return result
+  } finally {
+    clearTimeout(timer)
+    clearTimeout(fallback)
+    signal?.removeEventListener("abort",stop)
+    if(proc.exitCode===null) proc.kill()
+  }
 }
 
 function exportRows(dir:string,rows:RecordRow[],format:string){
@@ -59,8 +86,11 @@ function serve(port:number){
   let issue="正在连接 Dubias 官网…"
   let busy=false
   let refreshed=0
-  const scheduler=new Scheduler(db,id=>probe(root,id,({url,key,target})=>
-    website<Round>({url,key,target},355000)),"Dubias Web","live")
+  let accountList:Awaited<ReturnType<typeof accounts>>={}
+  const scheduler=new Scheduler(db,(id,options,signal,report)=>
+    probe(root,id,({url,key,target,headers,signal:stop})=>
+      website<Round>({url,key,target,headers},355000,stop,report),
+      options,signal),"Dubias Web","live")
   function sync(){
     targets=catalog(listing,bank,settings)
     scheduler.sync(targets,settings)
@@ -69,7 +99,8 @@ function serve(port:number){
     if(busy) return
     busy=true
     try {
-      const result=await magpie("models")
+      const [result,available]=await Promise.all([magpie("models"),accounts()])
+      accountList=available
       if (!catalog(result,[]).length) throw new Error("Empty catalog")
       listing=result
       if(Date.now()-refreshed>=6*3600000){
@@ -97,10 +128,13 @@ function serve(port:number){
   async function api(request:Request){
     const body=await request.json()
     switch(body.action){
-      case "state":return {settings,targets,bank,...scheduler.state(),error:issue}
+      case "state":return {settings,targets,bank,accounts:accountList,...scheduler.state(),error:issue}
       case "check":
         if(!targets.some(t=>t.id===body.target && t.expected)) throw new Error("Unsupported target")
-        scheduler.check(body.target)
+        scheduler.check(body.target,validateOptions(body.target,body.options??{}))
+        return {}
+      case "cancel":
+        scheduler.cancel(body.target)
         return {}
       case "save":{
         if(!listing || !bank.length) throw new Error("请等模型列表加载完成")
