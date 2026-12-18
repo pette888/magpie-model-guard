@@ -483,12 +483,26 @@
     <small>${scoring()}</small>`, true);
   }
   async function api(payload) {
-    const response = await fetch("/api", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Guard": token },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(30000)
-    });
+    let response;
+    try {
+      response = await fetch("/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Guard": token },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000)
+      });
+    } catch (error) {
+      if (payload.action === "state")
+        throw new Error(t("与本机模型哨兵暂时断开，正在重连…", "Reconnecting to the local Model Guard service…"));
+      throw new Error(t("本机连接中断，请在连接恢复后核对操作结果。", "Connection lost. Check the result after reconnecting."));
+    }
+    if (response.status === 403) {
+      if (payload.action === "state" && !saving && !exporting && !pending.size && (!state || !dirty()) && !dialog.open && Date.now() - Number(desktop.get("renewed")) > 60000) {
+        desktop.set("renewed", String(Date.now()));
+        location.replace(location.pathname + "?" + desktop.toString());
+      }
+      throw new Error(t("本机服务已重新启动，请重新打开模型哨兵。", "Local session expired. Reopen Model Guard."));
+    }
     const body = await response.json();
     if (!response.ok)
       throw new Error(body.error || "HTTP " + response.status);
@@ -533,8 +547,15 @@
       lastSync = Date.now();
       networkError = "";
     } catch (error) {
-      if (request === generation)
-        networkError = errorMessage(error);
+      if (request === generation) {
+        if (!force && !networkError) {
+          await new Promise((resolve) => setTimeout(resolve, 900));
+          if (request === generation && !document.hidden && !saving)
+            return refresh(true);
+        }
+        if (request === generation)
+          networkError = errorMessage(error);
+      }
     } finally {
       if (request === generation) {
         reading = false;

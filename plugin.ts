@@ -145,7 +145,7 @@ function serve(port:number){
       }
       if(["/app.js","/style.css"].includes(url.pathname)) return new Response(Bun.file(join(assets,url.pathname.slice(1))),{headers})
       if(url.pathname!=="/api" || req.method!=="POST" || req.headers.get("x-guard")!==token)
-        return new Response(null,{status:403})
+        return Response.json({error:"Session expired"},{status:403,headers})
       try {return Response.json(await api(req),{headers})}
       catch(e){return Response.json({error:e instanceof Error ? e.message : "Invalid request"},{headers,status:400})}
     }
