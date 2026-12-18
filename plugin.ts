@@ -155,15 +155,18 @@ function serve(port:number){
     }
   }
   const assets=join(import.meta.dir,"page")
-  const server=Bun.serve({
+  const listen=()=>Bun.serve({
     port,hostname:"127.0.0.1",maxRequestBodySize:2**20,
     async fetch(req){
       const url=new URL(req.url)
       const source=req.headers.get("origin")
-      if(req.headers.get("host")!==url.host || url.origin!==origin ||
-        (source && source!==origin && source!=="null")) return new Response(null,{status:403})
+      const uiOrigin=url.searchParams.get("uiOrigin")
+      const pageOrigin=source ?? (uiOrigin && /^https?:\/\//.test(uiOrigin) ? uiOrigin : origin)
+      if(req.headers.get("host")!==url.host ||
+        (source && source!==url.origin && source!=="null") ||
+        (uiOrigin && uiOrigin!==pageOrigin)) return new Response(null,{status:403})
       const headers=new Headers({"cache-control":"no-store","referrer-policy":"no-referrer",
-        "content-security-policy":"default-src 'self' "+origin+"; style-src 'self' "+origin+" 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        "content-security-policy":"default-src 'self' "+pageOrigin+"; style-src 'self' "+pageOrigin+" 'unsafe-inline'; base-uri 'none'; form-action 'none'",
         "x-content-type-options":"nosniff"})
       if(source==="null"){
         headers.set("Access-Control-Allow-Origin","null")
@@ -184,6 +187,9 @@ function serve(port:number){
       catch(e){return Response.json({error:e instanceof Error ? e.message : "Invalid request"},{headers,status:400})}
     }
   })
+  let server
+  try { server=listen() }
+  catch(error){ db.close(); throw error }
   void refresh()
   const update=setInterval(refresh,120000)
   const tick=setInterval(()=>{
@@ -194,11 +200,31 @@ function serve(port:number){
 }
 
 let instance:ReturnType<typeof serve>|undefined
+let starting:Promise<ReturnType<typeof serve>>|undefined
+
+// Let Magpie's page warm-up wait for the previous host to release the port.
+async function startService(port:number){
+  const deadline=Date.now()+5000
+  let delay=100
+  for(;;){
+    try { return serve(port) }
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=="EADDRINUSE") throw error
+      if(Date.now()>=deadline)
+        throw new Error("Model Guard: 127.0.0.1:"+port+" is busy. 请在喜鹊插件选项中更换端口。")
+      await Bun.sleep(Math.min(delay,Math.max(0,deadline-Date.now())))
+      delay=Math.min(750,delay*2)
+    }
+  }
+}
+
 export default async function ModelGuard(_input:unknown,options?:{port?:number}){
-  const port=Number(options?.port)||3486
-  if(!instance && Number.isInteger(port) && port>1023 && port<=65535) {
-    try { instance=serve(port) }
-    catch(error){ if((error as any)?.code!=="EADDRINUSE") throw error }
+  const port=Number(options?.port??43876)
+  if(!Number.isInteger(port) || port<=1023 || port>65535) throw new Error("Invalid Model Guard port")
+  if(!instance) {
+    starting??=startService(port)
+    try { instance=await starting }
+    finally { starting=undefined }
   }
   return {}
 }

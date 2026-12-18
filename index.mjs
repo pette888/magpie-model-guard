@@ -828,19 +828,21 @@ function serve(port) {
     }
   }
   const assets = join2(import.meta.dir, "page");
-  const server = Bun.serve({
+  const listen = () => Bun.serve({
     port,
     hostname: "127.0.0.1",
     maxRequestBodySize: 2 ** 20,
     async fetch(req) {
       const url = new URL(req.url);
       const source = req.headers.get("origin");
-      if (req.headers.get("host") !== url.host || url.origin !== origin || source && source !== origin && source !== "null")
+      const uiOrigin = url.searchParams.get("uiOrigin");
+      const pageOrigin = source ?? (uiOrigin && /^https?:\/\//.test(uiOrigin) ? uiOrigin : origin);
+      if (req.headers.get("host") !== url.host || source && source !== url.origin && source !== "null" || uiOrigin && uiOrigin !== pageOrigin)
         return new Response(null, { status: 403 });
       const headers = new Headers({
         "cache-control": "no-store",
         "referrer-policy": "no-referrer",
-        "content-security-policy": "default-src 'self' " + origin + "; style-src 'self' " + origin + " 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        "content-security-policy": "default-src 'self' " + pageOrigin + "; style-src 'self' " + pageOrigin + " 'unsafe-inline'; base-uri 'none'; form-action 'none'",
         "x-content-type-options": "nosniff"
       });
       if (source === "null") {
@@ -868,6 +870,13 @@ function serve(port) {
       }
     }
   });
+  let server;
+  try {
+    server = listen();
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   refresh();
   const update = setInterval(refresh, 120000);
   const tick = setInterval(() => {
@@ -881,14 +890,33 @@ function serve(port) {
   return { server, update, tick };
 }
 var instance;
-async function ModelGuard(_input, options) {
-  const port = Number(options?.port) || 3486;
-  if (!instance && Number.isInteger(port) && port > 1023 && port <= 65535) {
+var starting;
+async function startService(port) {
+  const deadline = Date.now() + 5000;
+  let delay = 100;
+  for (;; ) {
     try {
-      instance = serve(port);
+      return serve(port);
     } catch (error) {
-      if (error?.code !== "EADDRINUSE")
+      if (error.code !== "EADDRINUSE")
         throw error;
+      if (Date.now() >= deadline)
+        throw new Error("Model Guard: 127.0.0.1:" + port + " is busy. \u8BF7\u5728\u559C\u9E4A\u63D2\u4EF6\u9009\u9879\u4E2D\u66F4\u6362\u7AEF\u53E3\u3002");
+      await Bun.sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
+      delay = Math.min(750, delay * 2);
+    }
+  }
+}
+async function ModelGuard(_input, options) {
+  const port = Number(options?.port ?? 43876);
+  if (!Number.isInteger(port) || port <= 1023 || port > 65535)
+    throw new Error("Invalid Model Guard port");
+  if (!instance) {
+    starting ??= startService(port);
+    try {
+      instance = await starting;
+    } finally {
+      starting = undefined;
     }
   }
   return {};

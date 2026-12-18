@@ -770,7 +770,7 @@ x-client-name: Magpie`],
   async function api(payload) {
     let response;
     try {
-      response = await fetch("/api", {
+      response = await fetch("./api", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Guard": token },
         body: JSON.stringify(payload),
