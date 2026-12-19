@@ -37,8 +37,22 @@ async function configure(page) {
   const button = name => page.getByRole("button", { name, exact: true })
   await page.goto(site + "/#/?mode=api", { waitUntil: "domcontentloaded", timeout: 45000 })
   await page.locator("#api-key").waitFor()
-  const consent = button("I understand")
-  if (await consent.isVisible()) await consent.click()
+  // Dubias added a three-question acknowledgement flow after the original
+  // single "I understand" button. Answer only the site's fixed acknowledgement
+  // choices, then continue. Detection and ranking still happen entirely on the
+  // Dubias page below this point.
+  const acknowledgement = page.locator('input[name="disclaimer-identity"]')
+  if (await acknowledgement.count()) {
+    await page.locator('input[name="disclaimer-identity"][value="1"]').check()
+    await page.locator('input[name="disclaimer-evidence"][value="0"]').check()
+    await page.locator('input[name="disclaimer-responsibility"][value="1"]').check()
+    const continueButton = page.getByRole("button", { name: /I understand|我已理解.*继续/i }).first()
+    await continueButton.waitFor({ state: "visible" })
+    await continueButton.click()
+  } else {
+    const consent = page.getByRole("button", { name: /I understand|我已理解.*继续/i }).first()
+    if (await consent.isVisible().catch(() => false)) await consent.click()
+  }
   await button("Responses").click()
   await button("Direct").click()
   for (const [id, enabled] of Object.entries({
